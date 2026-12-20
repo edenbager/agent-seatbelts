@@ -29,8 +29,10 @@ MERGE_FORMS = (
     r"repos/\S+/merges\b",
     r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|updateRefs?|createCommitOnBranch)\b",  # GraphQL
     # Writing a branch through the API is a merge by another name: moving a ref or committing a file.
-    r"\bgh\b[^\n]*(?:git/refs|/contents/)[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF]\s|--raw-field|--field|--input)",
-    r"\bgh\b[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF]\s|--raw-field|--field|--input)[^\n]*(?:git/refs|/contents/)",
+    r"\bgh\b[^\n]*(?:git/refs|/contents/)[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF](?=\s|\w)|--raw-field|--field|--input)",
+    r"\bgh\b[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF](?=\s|\w)|--raw-field|--field|--input)[^\n]*(?:git/refs|/contents/)",
+    # The same API calls without gh.
+    r"\b(?:curl|wget|http|xh)\b[^\n]*api\.github\.com[^\n]*(?:git/refs|/contents/|/merges?\b|/graphql)",
 )
 
 

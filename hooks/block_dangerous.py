@@ -38,7 +38,7 @@ ENV_FILE = r"""\.env(?:rc)?(?!\.example(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
 # A path that is an env file or inside a secrets/ directory.
 SENSITIVE = (
     r"""(?<=[\s'"=@/(<:])"""
-    r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&<>,\]])|secrets/)"""
+    r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&<>,\]])|secrets(?=$|[/\s'");|&<>,\]]))"""
 )
 
 # `cp .env.example .env` names .env only as the destination, so nothing secret
@@ -84,13 +84,13 @@ RULES = [
     ),
     (
         # Input redirect from a secret file. The lookbehind skips << heredocs.
-        r"""(?<!<)<\s*['"]?""" + PATH + ENV_FILE + r"""(?=$|[\s'")/;|&])""",
+        r"""(?<!<)<\s*['"]?""" + PATH + r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&])|secrets/)""",
         "Blocked redirecting a secret file into a command.",
     ),
     (
         # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
-        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env\s+)?""" + PATH +
-        r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=\s*(?:-(?:\s|$)|$|[;&|\n])))""",
+        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env(?:\s+-\S+)*\s+)?""" + PATH +
+        r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
         "Blocked piping a download into a shell. Download and read it first.",
     ),
     (
@@ -108,7 +108,7 @@ RULES = [
     (
         # The same skip, by pointing git at another hooks folder, or unsetting it (only `git-hooks` exactly is fine;
         # reading it with --get or --list is fine).
-        CMD + r"""git\b""" + SAME_CMD + r"""\s(?:-c\s+['"]?(?i:core\.hookspath)=|config(?!""" + SAME_CMD +
+        CMD + r"""git\b""" + SAME_CMD + r"""\s(?:-c\s*['"]?(?i:core\.hookspath)=|--config-env[=\s]['"]?(?i:core\.hookspath)=|config(?!""" + SAME_CMD +
         r"""\s--(?:get|get-all|list)\b)\s+(?:\S+\s+)*['"]?(?i:core\.hookspath)['"]?"""
         r"""(?!\s+['"]?git-hooks['"]?(?=\s*(?:$|[;&|\n]))))""",
         "Blocked skipping git hooks. Run it yourself if you really mean it.",
@@ -121,7 +121,7 @@ RULES = [
     (
         # Settings deny `git reset --hard` and `git clean -f`; this catches the wrapped forms (bash -c, sudo).
         CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
-        r"""|clean['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*f))""",
+        r"""|clean['"]?(?=""" + SAME_CMD + r"""\s(?:-[a-zA-Z]*f|--force\b)))""",
         "Blocked a git command that throws away work (reset --hard, clean -f). Run it yourself if you mean it.",
     ),
 ]
@@ -130,12 +130,21 @@ COMPILED = [(re.compile(pattern), reason) for pattern, reason in RULES]
 # `git commit -n` skips hooks too, but -n is also a letter in ordinary message text (`-m "add -n flag"`), so
 # this rule runs on a copy where the -m/--message text is blanked. Only this rule: a message can hold $(...).
 COMMIT_N = re.compile(CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+# Bash joins quoted or escaped pieces of one word: r\\m, 'r'm and g"i"t run as rm and git. Unquote those pieces.
+GLUED_QUOTES = re.compile(r"""(['"])([^\s'"]*)\1(?=[\w./-])|(?<=[\w./-])(['"])([^\s'"]*)\3""")
+INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
+# A grep/rg search pattern is text, not a file: `rg ".env" src/` is a search, so its quoted pattern is blanked.
+GREP_PATTERN = re.compile(r"""\b((?:e|f)?grep|rg|ag)((?:\s+-\S+)*)\s+(['"])[^'"\n]*\3""")
 MESSAGE = re.compile(r"""(-[a-zA-Z]*m|--message)(=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
 
 def find_reason(command, cwd=""):
     """Return why this command should be denied, or None if it looks fine."""
     # r''m and r""m run as rm, so remove empty quotes before matching.
     normalized = re.sub(r"""''|\"\"""", "", command)
+    for _ in range(3):  # 'r''m' -> rm takes more than one pass
+        normalized = GLUED_QUOTES.sub(lambda m: m.group(2) if m.group(1) else m.group(4), normalized)
+    normalized = INNER_BACKSLASH.sub("", normalized)
+    normalized = GREP_PATTERN.sub(r"\1\2 q", normalized)
     # Remove only the safe copy, so anything chained after it is still checked.
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
     for pattern, reason in COMPILED:
@@ -151,6 +160,8 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         return  # Not valid JSON: give no opinion, normal permissions still apply.
+    if not isinstance(event, dict):
+        return  # Not a tool call: same.
 
     command = (event.get("tool_input") or {}).get("command")
     reason = find_reason(command if isinstance(command, str) else "", event.get("cwd", ""))

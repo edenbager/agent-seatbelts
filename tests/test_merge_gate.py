@@ -40,7 +40,10 @@ check("sees every merge spelling", all(looks_like_merge(c) for c in (
     "gh alias set m 'pr merge'", 'gh pr --subject "a b" merge 5',
     "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
     "gh api -X PUT repos/o/r/contents/hooks/merge_gate.py -f message=x -f content=eA== -f branch=main",
-    "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc")))
+    "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc",
+    "gh api repos/o/r/git/refs/heads/main -fsha=abc", "gh api repos/o/r/git/refs/heads/main -Fsha=abc",
+    'curl -X PATCH -H "Authorization: Bearer t" https://api.github.com/repos/o/r/git/refs/heads/main -d x',
+    "curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge")))
 check("leaves other commands alone", not any(looks_like_merge(c) for c in (
     "gh pr view 5 --json mergeable", "gh pr list --state merged", "git merge origin/main",
     "git merge-base --is-ancestor a main", "gh pr create --title x --body-file b.md",
