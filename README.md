@@ -24,7 +24,9 @@ human who merges.
 
 1. Copy `hooks/`, `gates/`, `git-hooks/` and `scripts/` into your repo, then copy `seatbelts.example.json` to `seatbelts.json` and set your repo and safe paths.
 2. Merge `settings.example.json` into `.claude/settings.json` (hooks plus deny rules).
-3. Run `git config core.hooksPath git-hooks` once per clone, install [gitleaks](https://github.com/gitleaks/gitleaks), and put your private words in `.private-words` (git-ignored).
+3. Run `git config core.hooksPath git-hooks` once per clone, install [gitleaks](https://github.com/gitleaks/gitleaks), put your private words in `.private-words`, and add `.private-words` to `.gitignore` (the pre-commit hook refuses to commit it either way). For CI, put the same list in a `PRIVATE_WORDS` repo secret.
+
+Try the live gate: `python3 gates/live_gate.py gates/plan.example.md` prints `gate: PASS 12/12`.
 
 Run the tests: `python3 tests/run_all.py` (Python 3.9+, git; no other dependencies).
 
@@ -32,6 +34,7 @@ Run the tests: `python3 tests/run_all.py` (Python 3.9+, git; no other dependenci
 
 - **A guard only works where it runs.** Repo hooks run only in clients that load `.claude/settings.json`. Some cloud and web sessions don't, so there the written rule is the only gate. Check yours.
 - **Regex is a seatbelt.** See the top of `block_dangerous.py` for what it can't see.
+- **Public repos must allow `pull_request_target`.** GitHub now blocks that trigger on public repos by default, so `guard-files` fails at startup until you allow it under Settings → Actions → General (see [GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)). The workflow never checks out PR code, which is what makes it safe to allow.
 - **Red isn't blocked.** On a free private repo GitHub can't make a check required, so `guard-files` going red means "a human should look", not "can't merge".
 - **The deny rule beats the override.** `settings.example.json` denies `gh pr merge` outright. Keep that if no agent should ever merge; remove it if you want the `MERGE_GATE_OVERRIDE` path.
 

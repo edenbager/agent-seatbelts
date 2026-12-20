@@ -24,7 +24,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           guarded='^(hooks/|gates/|git-hooks/|scripts/|tests/|\.github/|\.claude/|seatbelts\.json$)'
-          files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename')
+          files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           hits=$(printf '%s\n' "$files" | grep -E "$guarded" || true)
           if [ -n "$hits" ]; then
             echo "::error::This PR changes guard files. Read these diffs before merging:"

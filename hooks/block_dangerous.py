@@ -22,8 +22,9 @@ START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|
 # (\rm), FOO=bar assignments, wrappers (sudo, xargs, ...), then a path (/bin/).
 PATH = r"""(?:[^\s;&|'"]*/)?"""
 WRAPPER = (
-    r"""(?:\w+=\S*|""" + PATH +
-    r"""(?:sudo|exec|command|builtin|env|nohup|time|nice|timeout|stdbuf|xargs|do|then|else)"""
+    r"""(?:\w+=\S*|\d*[<>]{1,2}&?[^\s;&|(]+|""" + PATH +  # FOO=bar, or a redirect like 2>/dev/null
+    r"""(?:sudo|doas|exec|command|builtin|env|nohup|time|nice|ionice|chrt|caffeinate|unbuffer|timeout|stdbuf"""
+    r"""|xargs|do|then|else)"""
     r"""(?:\s+(?:-\S+(?:\s+[^-\s;&|]\S*)?|\d+\w*))*)"""
 )
 CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
@@ -31,27 +32,27 @@ CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
 # Everything up to the end of this one command. Used to find flags in any order.
 SAME_CMD = r"""[^;&|\n]*"""
 
-# .env or .env.something, but not .env.example, which holds no real secrets.
-ENV_FILE = r"""\.env(?!\.example(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
+# .env, .envrc or .env.something, but not .env.example, which holds no real secrets.
+ENV_FILE = r"""\.env(?:rc)?(?!\.example(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
 
 # A path that is an env file or inside a secrets/ directory.
 SENSITIVE = (
     r"""(?<=[\s'"=@/(<:])"""
-    r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&<>,\]])|secrets/)"""
+    r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&<>,\]])|secrets(?=$|[/\s'");|&<>,\]]))"""
 )
 
 # `cp .env.example .env` names .env only as the destination, so nothing secret
 # is read. It must end right after the destination: `cp .env.example .env /tmp/`
-# copies the real .env out, so that form stays blocked.
+# copies the real .env out, so that form stays blocked, and so does any -t/--target-directory.
 COPY_FROM_EXAMPLE = re.compile(
-    r"""\bcp(?:\s+-\S+)*\s+['"]?[^\s;&|'"]*\.env\.example['"]?"""
+    r"""\bcp(?:\s+-(?![a-zA-Z]*t)[a-zA-Z]+)*\s+['"]?[^\s;&|'"]*\.env\.example['"]?"""
     r"""\s+['"]?[^\s;&|'"]*\.env(?:\.[\w.-]+)?['"]?(?=\s*(?:$|[;&|\n)'"]))"""
 )
 
 READERS = (
     r"""(?:cat|tac|nl|less|more|head|tail|bat|grep|egrep|fgrep|rg|ag|awk|gawk|sed"""
     r"""|cut|sort|strings|xxd|od|hexdump|base64|diff|cp|mv|scp|rsync|tar|zip|curl|wget"""
-    r"""|vi|vim|nano|open|source|\.)"""
+    r"""|vi|vim|nano|open|source|jq|dd|\.)"""
 )
 INTERPRETERS = r"""(?:python\d*(?:\.\d+)?|node|ruby|perl|php)"""
 SHELL = r"""(?:ba|z|da|k)?sh"""
@@ -67,7 +68,7 @@ RULES = [
     (
         # git push with -f, --force, --force-with-lease, or a +branch refspec.
         CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?push['"]?(?=""" + SAME_CMD +
-        r"""\s['"]?(?:-[a-zA-Z]*f\b|--force|\+\S|--mirror\b))""",
+        r"""\s['"]?(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force|\+\S|--mirror\b))""",
         "Blocked force push. Run it yourself if you really mean it.",
     ),
     (
@@ -83,43 +84,74 @@ RULES = [
     ),
     (
         # Input redirect from a secret file. The lookbehind skips << heredocs.
-        r"""(?<!<)<\s*['"]?""" + PATH + ENV_FILE + r"""(?=$|[\s'")/;|&])""",
+        r"""(?<!<)<\s*['"]?""" + PATH + r"""(?:""" + ENV_FILE + r"""(?=$|[\s'")/;|&])|secrets/)""",
         "Blocked redirecting a secret file into a command.",
     ),
     (
-        # Download piped into a shell: curl ... | sh
-        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo\s+)?""" + PATH + SHELL + r"""\b""",
+        # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
+        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env(?:\s+-\S+)*\s+)?""" + PATH +
+        r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
         "Blocked piping a download into a shell. Download and read it first.",
     ),
     (
-        # The same thing without a pipe: bash <(curl ...) or sh -c "$(curl ...)"
-        r"""\b""" + SHELL + r"""\b""" + SAME_CMD + r"""(?:<\(|\$\()\s*(?:curl|wget)\b""",
+        # The same thing without a pipe: bash <(curl ...), sh -c "$(curl ...)", eval/source/. of a download
+        r"""(?:\b""" + SHELL + r"""\b|\beval\b|\bsource\b|(?:^|(?<=[\s;&|]))\.(?=\s))""" + SAME_CMD + r"""(?:<\(|\$\()\s*(?:curl|wget)\b""",
         "Blocked running a download in a shell. Download and read it first.",
     ),
     (
         # git's own hooks run the secret scan and checks, so the agent may not skip them.
         # `-n` means the same as --no-verify only for commit; on push it's a dry run.
         CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:(?:commit|push|merge)['"]?(?=""" + SAME_CMD +
-        r"""\s['"]?--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?\b)|commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n))""",
+        r"""\s['"]?--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?\b))""",
         "Blocked skipping git hooks. Run it yourself if you really mean it.",
     ),
     (
-        # The same skip, by pointing git at another hooks folder for one command.
-        CMD + r"""git\b""" + SAME_CMD + r"""\s(?:-c\s+['"]?(?i:core\.hookspath)=|config\s+(?:\S+\s+)*['"]?(?i:core\.hookspath)['"]?\s+(?!['"]?git-hooks\b))""",
+        # The same skip, by pointing git at another hooks folder, or unsetting it (only `git-hooks` exactly is fine;
+        # reading it with --get or --list is fine).
+        CMD + r"""git\b""" + SAME_CMD + r"""\s(?:-c\s*['"]?(?i:core\.hookspath)=|--config-env[=\s]['"]?(?i:core\.hookspath)=|config(?!""" + SAME_CMD +
+        r"""\s--(?:get|get-all|list)\b)\s+(?:\S+\s+)*['"]?(?i:core\.hookspath)['"]?"""
+        r"""(?!\s+['"]?git-hooks['"]?(?=\s*(?:$|[;&|\n]))))""",
         "Blocked skipping git hooks. Run it yourself if you really mean it.",
+    ),
+    (
+        # The same skip through git's environment config.
+        r"""(?i)GIT_CONFIG_(?:KEY_\d+=['"]?core\.hookspath|PARAMETERS=[^\n]*hookspath)""",
+        "Blocked skipping git hooks. Run it yourself if you really mean it.",
+    ),
+    (
+        # Settings deny `git reset --hard` and `git clean -f`; this catches the wrapped forms (bash -c, sudo).
+        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
+        r"""|clean['"]?(?=""" + SAME_CMD + r"""\s(?:-[a-zA-Z]*f|--force\b)))""",
+        "Blocked a git command that throws away work (reset --hard, clean -f). Run it yourself if you mean it.",
     ),
 ]
 COMPILED = [(re.compile(pattern), reason) for pattern, reason in RULES]
+
+# `git commit -n` skips hooks too, but -n is also a letter in ordinary message text (`-m "add -n flag"`), so
+# this rule runs on a copy where the -m/--message text is blanked. Only this rule: a message can hold $(...).
+COMMIT_N = re.compile(CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+# Bash joins quoted or escaped pieces of one word: r\\m, 'r'm and g"i"t run as rm and git. Unquote those pieces.
+GLUED_QUOTES = re.compile(r"""(['"])([^\s'"]*)\1(?=[\w./-])|(?<=[\w./-])(['"])([^\s'"]*)\3""")
+INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
+# A grep/rg search pattern is text, not a file: `rg ".env" src/` is a search, so its quoted pattern is blanked.
+GREP_PATTERN = re.compile(r"""\b((?:e|f)?grep|rg|ag)((?:\s+-\S+)*)\s+(['"])[^'"\n]*\3""")
+MESSAGE = re.compile(r"""(-[a-zA-Z]*m|--message)(=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
 
 def find_reason(command, cwd=""):
     """Return why this command should be denied, or None if it looks fine."""
     # r''m and r""m run as rm, so remove empty quotes before matching.
     normalized = re.sub(r"""''|\"\"""", "", command)
+    for _ in range(3):  # 'r''m' -> rm takes more than one pass
+        normalized = GLUED_QUOTES.sub(lambda m: m.group(2) if m.group(1) else m.group(4), normalized)
+    normalized = INNER_BACKSLASH.sub("", normalized)
+    normalized = GREP_PATTERN.sub(r"\1\2 q", normalized)
     # Remove only the safe copy, so anything chained after it is still checked.
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason
+    if COMMIT_N.search(MESSAGE.sub(r"\1\2q", normalized)):
+        return "Blocked skipping git hooks. Run it yourself if you really mean it."
     return None
 
 
@@ -128,8 +160,11 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         return  # Not valid JSON: give no opinion, normal permissions still apply.
+    if not isinstance(event, dict):
+        return  # Not a tool call: same.
 
-    reason = find_reason(event.get("tool_input", {}).get("command", ""), event.get("cwd", ""))
+    command = (event.get("tool_input") or {}).get("command")
+    reason = find_reason(command if isinstance(command, str) else "", event.get("cwd", ""))
     if reason:
         print(json.dumps({
             "hookSpecificOutput": {
