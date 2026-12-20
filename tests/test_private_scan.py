@@ -29,11 +29,17 @@ with tempfile.TemporaryDirectory() as d:
     r = run(repo, env={"PRIVATE_WORDS": "nothing, zzz"})
     check("env list adds to the file list", "b.md:1" in r.stdout and "a.py:2" in r.stdout)
     (repo / ".private-words").write_text("zzz\n")
+    (repo / ".gitignore").write_text(".private-words\n")
     git("add", "-A", cwd=repo)
     check("clean tree passes", run(repo).returncode == 0)
     (repo / "zzz-notes.md").write_text("ok\n")
     git("add", "zzz-notes.md", cwd=repo)
     r = run(repo, "--staged")
     check("--staged catches a private file name", r.returncode == 1 and "file name" in r.stdout)
+
+    git("reset", "-q", "zzz-notes.md", cwd=repo)
+    git("add", "-f", ".private-words", cwd=repo)
+    r = run(repo, "--staged")
+    check("--staged refuses to commit the private list itself", r.returncode == 1 and "is staged" in r.stdout)
 
 sys.exit(check.done())

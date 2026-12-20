@@ -78,7 +78,12 @@ def main(argv):
             return 1
         print(f"private_scan: skipped, no {LIST_FILE} file (add one to turn this check on)")
         return 0
-    hits = scan(root, words, staged="--staged" in argv)
+    staged = "--staged" in argv
+    if staged and LIST_FILE in git(root, "diff", "--cached", "--name-only").decode().splitlines():
+        print(f"private_scan: FAIL {LIST_FILE} is staged: your private list would be committed. "
+              f"Run: git rm --cached {LIST_FILE} && echo {LIST_FILE} >> .gitignore")
+        return 1
+    hits = scan(root, words, staged=staged)
     for h in hits:
         print(h)
     print(f"private_scan: {'FAIL' if hits else 'ok'} ({len(words)} words, {len(hits)} hits)")
