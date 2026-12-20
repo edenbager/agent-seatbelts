@@ -27,7 +27,10 @@ MERGE_FORMS = (
     r"\bgh" + FLAGS + r"\s+alias\s+set\b",  # an alias could rename the merge
     r"pulls/[^\s/]+/merge\b",  # REST
     r"repos/\S+/merges\b",
-    r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b",  # GraphQL
+    r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|updateRefs?|createCommitOnBranch)\b",  # GraphQL
+    # Writing a branch through the API is a merge by another name: moving a ref or committing a file.
+    r"\bgh\b[^\n]*(?:git/refs|/contents/)[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF]\s|--raw-field|--field|--input)",
+    r"\bgh\b[^\n]*(?:\s-X\s*['\"]?(?:PUT|PATCH|POST|DELETE)|--method|\s-[fF]\s|--raw-field|--field|--input)[^\n]*(?:git/refs|/contents/)",
 )
 
 
@@ -60,7 +63,8 @@ def changed_files(root, number, main="main"):
                               check=True, timeout=60).stdout
     ref = f"refs/merge-gate/{number}"
     git("fetch", "-q", "origin", f"+refs/pull/{number}/head:{ref}", f"+refs/heads/{main}:refs/remotes/origin/{main}")
-    return git("diff", "--name-only", f"origin/{main}...{ref}").splitlines()
+    # --no-renames lists both sides of a rename, so moving hooks/x.py into docs/ still names hooks/x.py.
+    return git("diff", "--name-only", "--no-renames", f"origin/{main}...{ref}").splitlines()
 
 
 def looks_like_merge(command):

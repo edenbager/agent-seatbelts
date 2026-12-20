@@ -41,5 +41,8 @@ with tempfile.TemporaryDirectory() as d:
     git("add", "-f", ".private-words", cwd=repo)
     r = run(repo, "--staged")
     check("--staged refuses to commit the private list itself", r.returncode == 1 and "is staged" in r.stdout)
+    git("commit", "-qm", "oops", cwd=repo)
+    r = run(repo, env={"CI": "true", "PRIVATE_WORDS": "zzz"})
+    check("a tracked private list fails the full scan", r.returncode == 1 and "is tracked" in r.stdout)
 
 sys.exit(check.done())

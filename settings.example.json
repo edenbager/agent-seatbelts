@@ -9,7 +9,7 @@
         ]
       },
       {
-        "matcher": "mcp__github__merge_pull_request",
+        "matcher": "mcp__.*github.*__(merge_pull_request|create_or_update_file|push_files)",
         "hooks": [
           { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/merge_gate.py\"", "onFailure": "block" }
         ]
@@ -40,12 +40,20 @@
       "Bash(gh api *mergePullRequest*)",
       "Bash(gh api *auto_merge*)",
       "Edit(/hooks/**)",
+      "Edit(/scripts/**)",
+      "Edit(/tests/**)",
+      "Edit(/.claude/**)",
+      "Edit(/.gitignore)",
       "Edit(/gates/**)",
       "Edit(/git-hooks/**)",
       "Edit(/.github/workflows/**)",
       "Edit(/.claude/settings.json)",
       "Edit(/seatbelts.json)",
       "Write(/hooks/**)",
+      "Write(/scripts/**)",
+      "Write(/tests/**)",
+      "Write(/.claude/**)",
+      "Write(/.gitignore)",
       "Write(/gates/**)",
       "Write(/git-hooks/**)",
       "Write(/.github/workflows/**)",

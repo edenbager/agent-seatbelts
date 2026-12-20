@@ -37,10 +37,14 @@ check("sees every merge spelling", all(looks_like_merge(c) for c in (
     'bash -c "gh pr merge 5"', "cd x && gh pr merge", "/opt/homebrew/bin/gh pr merge 5", "g\\h pr 'merge' 5",
     "gh pr \\\nmerge 5", "gh api -X PUT repos/o/r/pulls/5/merge", "gh api repos/o/r/pulls/$N/merge -X PUT",
     "gh api repos/o/r/merges -f base=main", "gh api graphql -f query='mutation{mergePullRequest(input:{})}'",
-    "gh alias set m 'pr merge'", 'gh pr --subject "a b" merge 5')))
+    "gh alias set m 'pr merge'", 'gh pr --subject "a b" merge 5',
+    "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
+    "gh api -X PUT repos/o/r/contents/hooks/merge_gate.py -f message=x -f content=eA== -f branch=main",
+    "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc")))
 check("leaves other commands alone", not any(looks_like_merge(c) for c in (
     "gh pr view 5 --json mergeable", "gh pr list --state merged", "git merge origin/main",
-    "git merge-base --is-ancestor a main", "gh pr create --title x --body-file b.md")))
+    "git merge-base --is-ancestor a main", "gh pr create --title x --body-file b.md",
+    "gh api repos/o/r/contents/README.md", "gh api repos/o/r/git/refs/heads/main --jq .object.sha")))
 
 
 def run_gate(project_dir, number, repo="r", bash=False, override="", command=None):
@@ -59,10 +63,19 @@ with tempfile.TemporaryDirectory() as d:
     git("add", ".", cwd=work)
     git("commit", "-qm", "base", cwd=work)
     git("push", "-q", str(origin), "main", cwd=work)
-    for number, path in ((1, "docs/a.md"), (2, "hooks/merge_gate.py")):
+    (work / "hooks").mkdir()
+    (work / "hooks/guard.py").write_text("guard code\n" * 20)
+    git("add", ".", cwd=work)
+    git("commit", "-qm", "guard", cwd=work)
+    git("push", "-q", str(origin), "main", cwd=work)
+    for number, path in ((1, "docs/a.md"), (2, "hooks/merge_gate.py"), (3, None)):
         git("checkout", "-q", "-b", f"pr{number}", "main", cwd=work)
-        (work / path).parent.mkdir(parents=True, exist_ok=True)
-        (work / path).write_text("y")
+        if path is None:  # PR 3 moves a guard into a safe folder
+            (work / "docs").mkdir(exist_ok=True)
+            git("mv", "hooks/guard.py", "docs/guard.py", cwd=work)
+        else:
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            (work / path).write_text("y")
         git("add", ".", cwd=work)
         git("commit", "-qm", f"pr{number}", cwd=work)
         git("push", "-q", str(origin), f"HEAD:refs/pull/{number}/head", cwd=work)
@@ -77,6 +90,8 @@ with tempfile.TemporaryDirectory() as d:
               run_gate(clone, 1, repo="other", bash=bash, override="1").returncode == 2)
     blocked = run_gate(clone, 2, override="2")
     check("blocks a hooks PR and names the file", blocked.returncode == 2 and "hooks/merge_gate.py" in blocked.stderr)
+    moved = run_gate(clone, 3, override="3")
+    check("blocks a PR that moves a guard into a safe folder", moved.returncode == 2 and "hooks/guard.py" in moved.stderr)
     check("fails closed on a PR it can't read", run_gate(clone, 99999, override="99999").returncode == 2)
     check("override does not open a wrapped merge", all(
         run_gate(clone, 1, bash=True, override="1", command=c).returncode == 2

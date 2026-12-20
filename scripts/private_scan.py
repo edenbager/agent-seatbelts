@@ -83,6 +83,10 @@ def main(argv):
         print(f"private_scan: FAIL {LIST_FILE} is staged: your private list would be committed. "
               f"Run: git rm --cached {LIST_FILE} && echo {LIST_FILE} >> .gitignore")
         return 1
+    if LIST_FILE in git(root, "ls-files").decode().splitlines():
+        print(f"private_scan: FAIL {LIST_FILE} is tracked: your private list is in the repo. "
+              f"Run: git rm --cached {LIST_FILE} && echo {LIST_FILE} >> .gitignore")
+        return 1
     hits = scan(root, words, staged=staged)
     for h in hits:
         print(h)
