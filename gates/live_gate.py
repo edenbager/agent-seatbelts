@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Gate before an agent (or a person) ships a change to a live system.
+
+Usage: python3 gates/live_gate.py <plan file> [--rules <before-live.md>] [--log <file>]
+Reads the check ids (BL1, BL2, ...) from the rules file (default gates/before-live.example.md). The plan needs one line per id:
+  "BLn: <tool or command> -> <output line>"
+  "BLn: cannot: <reason>; limit: <what keeps the damage small>"
+  "BLn: n/a: <reason>"
+Prints one line; rc 0 = PASS, rc 1 = FAIL, rc 2 = usage or a missing file. Every run checks every current id.
+With --log (or GATE_LOG) the line is appended with the date; a PASS line carries the plan's content hash (audit only).
+An answer whose result says FAIL, FAILED, ERROR or RED is open. Duplicate ids in the rules file = FAIL.
+GATE_SKIP="<reason>" = a live fault hurting customers now: needs --log (or GATE_LOG), prints "gate: SKIP <reason>", rc 0.
+"""
+import argparse
+import hashlib
+import os
+import re
+import sys
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_RULES = os.path.join(ROOT, "gates", "before-live.example.md")
+# Open words: a line that still says one of these is not an answer.
+# "later" alone is allowed: a cannot: reason may say a screen "opens only later" (BL6 in the rules file).
+BANNED = re.compile(r"\b(not checked|guess|todo|tbd|(?:check|do|fix|verify|test) later)\b", re.I)
+# A result that reports a failure is not a pass, whatever its form.
+FAILED = re.compile(r"\b(fail|failed|error|red)\b", re.I)
+
+
+def rule_ids(rules_path):
+    """Ids in rule order, from bullets that start '- BLn '."""
+    with open(rules_path, encoding="utf-8") as f:
+        return re.findall(r"^- (BL\d+) ", f.read(), re.M)
+
+
+def answer_ok(ans):
+    """True when one BL answer has a real form and no open words."""
+    ans = ans.strip()
+    if not ans or BANNED.search(ans):
+        return False
+    low = ans.lower()
+    if low.startswith("open"):  # an open row stays open even if it quotes a partial result
+        return False
+    if low.startswith("n/a:"):
+        return bool(ans[4:].strip())
+    if low.startswith("cannot:"):
+        m = re.match(r"cannot:\s*(.+?);\s*limit:\s*(.+)$", ans, re.I)
+        return bool(m and m.group(1).strip() and m.group(2).strip())
+    left, sep, right = ans.partition("->")
+    return bool(sep and left.strip() and right.strip() and not FAILED.search(right))
+
+
+def not_checked_bullets(lines):
+    """Bullets under a 'Not checked' heading that do not start with 'cannot:'."""
+    bad, inside = [], False
+    for line in lines:
+        if re.match(r"^#+\s", line):
+            inside = bool(re.match(r"^#+\s*not checked", line, re.I))
+            continue
+        m = re.match(r"^\s*[-*]\s+(.*)$", line)
+        if inside and m and not m.group(1).lower().startswith("cannot:"):
+            bad.append(m.group(1))
+    return bad
+
+
+def plan_hash(text):
+    """Short content hash, so a logged PASS names the exact plan text it passed."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def check(plan, rules_path):
+    """Return (line, rc) for one plan file."""
+    ids = rule_ids(rules_path)
+    if not ids:
+        return f"gate: FAIL 0/0 open: no BL ids read {plan}", 1
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        return f"gate: FAIL 0/{len(ids)} duplicate ids in rules: {' '.join(dup)} {plan}", 1
+    text = ""
+    if os.path.exists(plan):
+        with open(plan, encoding="utf-8") as f:
+            text = f.read()
+    lines = text.splitlines()
+    digest = plan_hash(text)
+    open_ids = []
+    for i in ids:
+        answers = [m.group(1) for l in lines if (m := re.match(rf"^\s*[-*]?\s*{i}:(.*)$", l))]
+        if not answers or not all(answer_ok(a) for a in answers):
+            open_ids.append(i)
+    nc = not_checked_bullets(lines)
+    done = len(ids) - len(open_ids)
+    if open_ids or nc:
+        parts = ([f"open: {' '.join(open_ids)}"] if open_ids else []) + ([f"not-checked:{len(nc)}"] if nc else [])
+        return f"gate: FAIL {done}/{len(ids)} {' '.join(parts)} {plan}", 1
+    return f"gate: PASS {done}/{len(ids)} {plan} sha:{digest}", 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Before-live gate for a plan file.")
+    p.add_argument("plan")
+    p.add_argument("--rules", default=DEFAULT_RULES)
+    p.add_argument("--log", default=os.environ.get("GATE_LOG"))
+    args = p.parse_args(argv)
+    for kind, path in (("plan", args.plan), ("rules", args.rules)):
+        if not os.path.isfile(path):
+            print(f"gate: ERROR {kind} file not found: {path}")
+            return 2
+    skip = os.environ.get("GATE_SKIP", "").strip()
+    if skip and not args.log:
+        print("gate: FAIL skip needs --log or GATE_LOG (an emergency skip must leave a record)")
+        return 1
+    line, rc = (f"gate: SKIP {skip} {args.plan}", 0) if skip else check(args.plan, args.rules)
+    print(line)
+    if args.log:
+        with open(args.log, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%d.%m.%Y %H:%M} {line}\n")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

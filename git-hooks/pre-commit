@@ -1,0 +1,17 @@
+#!/bin/sh
+# Git runs this before every commit, from any terminal or agent session, because the hook belongs to the
+# repo and not to where the agent started. Enable once per clone: git config core.hooksPath git-hooks
+# Exit 1 = no commit.
+set -eu
+if ! leaks=$(gitleaks git --pre-commit --staged --no-banner --redact 2>&1); then
+  printf 'commit blocked: gitleaks found a possible secret or is not installed\n%s\n' "$leaks" >&2
+  exit 1
+fi
+if ! out=$(python3 scripts/private_scan.py --staged 2>&1); then
+  printf 'commit blocked: a staged file names something on your private-words list\n%s\n' "$out" >&2
+  exit 1
+fi
+if ! out=$(python3 hooks/edit_guard.py --staged 2>&1); then
+  printf 'commit blocked: a staged guard file is behind origin/main\n%s\n' "$out" >&2
+  exit 1
+fi

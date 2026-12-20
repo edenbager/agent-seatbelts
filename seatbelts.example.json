@@ -1,0 +1,7 @@
+{
+  "repo": "your-name/your-repo",
+  "main_branch": "main",
+  "safe_dirs": ["docs/", "notes/"],
+  "safe_files": ["README.md", "CHANGELOG.md"],
+  "guarded": ["hooks/", "gates/", "git-hooks/", ".github/", ".claude/", "seatbelts.json"]
+}

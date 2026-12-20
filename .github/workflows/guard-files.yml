@@ -1,0 +1,34 @@
+# Lock on the guard files. A PR that touches a hook, a gate, a workflow or the config goes red here, so a
+# human reads those diffs on purpose before merging.
+# Why pull_request_target: it runs THIS file as it is on main, not the PR's copy, so a PR can't weaken or
+# delete this check in the same PR. It never checks out or runs PR code: it only reads the PR's file list
+# from the API, which is the safe way to use pull_request_target.
+# Limit: on a free private repo GitHub can't make a check required (branch protection needs a paid plan),
+# so red means "look", not "can't merge". The human who merges is the gate.
+name: guard-files
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail if the PR touches a guard file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          guarded='^(hooks/|gates/|git-hooks/|scripts/|tests/|\.github/|\.claude/|seatbelts\.json$)'
+          files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename')
+          hits=$(printf '%s\n' "$files" | grep -E "$guarded" || true)
+          if [ -n "$hits" ]; then
+            echo "::error::This PR changes guard files. Read these diffs before merging:"
+            printf '%s\n' "$hits"
+            exit 1
+          fi
+          echo "No guard files touched."

@@ -1,0 +1,32 @@
+# Tests, secret scan and private-word scan on every push and PR.
+name: checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python3 tests/run_all.py
+      - name: gitleaks (whole history)
+        # The binary, pinned by checksum. gitleaks-action needs extra token scopes to list PR commits.
+        run: |
+          curl -sSL -o /tmp/gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gl.tgz" | sha256sum -c -
+          tar -xzf /tmp/gl.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --no-banner --redact .
+      - name: Private words
+        env:
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
+          CI: "true"
+        run: python3 scripts/private_scan.py

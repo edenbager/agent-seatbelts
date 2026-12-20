@@ -1,0 +1,61 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/block_dangerous.py\"", "onFailure": "block" },
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/merge_gate.py\"", "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "mcp__github__merge_pull_request",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/merge_gate.py\"", "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/edit_guard.py\"" }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(**/.env.*)",
+      "Read(**/secrets/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Bash(rm -rf *)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git *reset --hard*)",
+      "Bash(git *clean -*f*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api *repos/*/merges*)",
+      "Bash(gh api *mergePullRequest*)",
+      "Bash(gh api *auto_merge*)",
+      "Edit(/hooks/**)",
+      "Edit(/gates/**)",
+      "Edit(/git-hooks/**)",
+      "Edit(/.github/workflows/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/seatbelts.json)",
+      "Write(/hooks/**)",
+      "Write(/gates/**)",
+      "Write(/git-hooks/**)",
+      "Write(/.github/workflows/**)",
+      "Write(/.claude/settings.json)",
+      "Write(/seatbelts.json)"
+    ],
+    "ask": [
+      "Bash(git push origin main*)",
+      "Bash(git push * origin main*)",
+      "Bash(git push *:main*)"
+    ]
+  }
+}

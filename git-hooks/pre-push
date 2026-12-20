@@ -1,0 +1,10 @@
+#!/bin/sh
+# Git runs this before every push and lists each branch being updated on stdin. On a free private repo
+# GitHub can't protect main, so this stops a direct push to it. Exit 1 = nothing is pushed.
+set -eu
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = refs/heads/main ]; then
+    echo 'push blocked: main only changes through a reviewed PR. Push a review branch.' >&2
+    exit 1
+  fi
+done
