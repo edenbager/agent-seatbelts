@@ -1,0 +1,29 @@
+# Tests, secret scan and private-word scan on every push and PR.
+name: checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python3 tests/run_all.py
+      - name: gitleaks (whole history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Private words
+        env:
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
+          CI: "true"
+        run: python3 scripts/private_scan.py

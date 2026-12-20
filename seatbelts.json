@@ -1,0 +1,7 @@
+{
+  "repo": "your-name/agent-seatbelts",
+  "main_branch": "main",
+  "safe_dirs": ["docs/"],
+  "safe_files": ["README.md"],
+  "guarded": ["hooks/", "gates/", "git-hooks/", "scripts/", "tests/", ".github/", "seatbelts.json"]
+}
