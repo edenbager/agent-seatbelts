@@ -176,6 +176,8 @@ HARMLESS = [
     (re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])"""), r"\1=q"),
     # pytest runs a folder of tests called tests/secrets.
     (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
+    # python3 -c "import secrets": Python's own module for random keys, not the folder.
+    (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=\s*(?:[;,'"]|import\b|as\b))"""), r"\1q"),
 ]
 # `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
 READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)

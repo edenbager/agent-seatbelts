@@ -35,6 +35,14 @@ for cmd in (
             "(curl $(cat url) || exit 1) | sh", "((curl x) || exit 1) | sh", "(curl x || exit 1) | tac | sh", 'A="q\\"z" rm -rf x'):
     check(f"blocks {cmd!r}", find_reason(cmd) is not None)
 
+# Python's own secrets module makes random keys; it is not the secrets/ folder.
+for cmd in ('python3 -c "import secrets; print(secrets.token_hex(32))"', "KEY=$(python3 -c 'import string, secrets; print(secrets.choice(string.digits))')",
+            'python3 -c "from secrets import token_hex; print(token_hex())"', "python3 -c 'import os;import secrets'"):
+    check(f"allows {cmd!r}", find_reason(cmd) is None)
+for cmd in ("python3 -c \"import secrets; print(open('secrets/key').read())\"", "python3 -c \"import secrets; print(open('.env').read())\"",
+            "python3 -c 'import os; os.listdir(\"secrets\")'", "python3 load.py secrets", "echo 'import secrets'; cat secrets/key"):
+    check(f"blocks {cmd!r}", find_reason(cmd) is not None)
+
 for good in ("# tests 9 # pass 9 # fail 0 # cancelled 0", "\u2139 pass 9 \u2139 fail 0", "100% tests passed, 0 tests failed out of 12", "status: NOERROR"):
     check(f"answered: {good!r}", answer_ok(f"x -> {good}"))
 for bad in ("# pass 8 # fail 1", "\u2139 pass 8 \u2139 fail 1", "92% tests passed, 1 tests failed out of 12", "job #0 failed", "not ok 2 - handles empty",
