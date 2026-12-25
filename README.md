@@ -36,7 +36,7 @@ Run the tests: `python3 tests/run_all.py` (Python 3.9+, git; no other dependenci
 
 - **A guard only works where it runs.** Repo hooks run only in clients that load `.claude/settings.json`. Some cloud and web sessions don't, so there the written rule is the only gate. Check yours.
 - **Regex is a seatbelt.** See the top of `block_dangerous.py` for what it can't see.
-- **The live gate refuses when unsure.** "0 failed" and "no new errors" pass; "failure rate 0%" or "exit 1, as expected" doesn't, so reword the line.
+- **The live gate refuses when unsure.** "0 failed" and "no new errors" pass; "failure rate 0%" or "exit 1, as expected" doesn't. The gate prints the word it stopped on; if nothing failed, reword the line ("all requests answered", "blocked as expected").
 - **Private words are read as text.** `private_scan.py` reads UTF-8, Latin-1 and UTF-16 with a byte order mark. Other encodings (a Windows Hebrew file, for example) can hide a non-English word.
 - **Public repos must allow `pull_request_target`.** GitHub now blocks that trigger on public repos by default, so `guard-files` fails at startup until you add an Actions policy (Settings → Actions → Policies): target `.github/workflows/guard-files.yml`, restrict events to `pull_request_target`, restrict actors to yourself (see [GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)). The workflow never checks out PR code, which is what makes it safe to allow.
 - **Red isn't blocked.** On a free private repo GitHub can't make a check required, so `guard-files` going red means "a human should look", not "can't merge".

@@ -20,18 +20,22 @@ START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|
 
 # Things allowed between that start and the real command: quotes, a backslash
 # (\rm), FOO=bar assignments, wrappers (sudo, xargs, ...), then a path (/bin/).
+# Keep every piece able to match in one way only, and inside one line (a new line is its own START):
+# when `a  b  c` can be split in many ways, a page of ordinary text takes minutes.
 PATH = r"""(?:[^\s;&|'"]*/)?"""
+SPACE = r"""[^\S\n]"""
+GLUE = r"""(?:[^\S\n]|['"\\])*"""
+WORD = r"""(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
 WRAPPER = (
-    r"""(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|\S*)|\d*[<>]{1,2}&?[^\s;&|(]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
+    r"""(?:\w+=(?:""" + WORD + r""")?['"]?|\d*[<>]{1,2}&?[^\s;&|(<>]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
     r"""(?:sudo|doas|exec|command|builtin|env|nohup|time|nice|ionice|chrt|caffeinate|unbuffer|timeout|stdbuf"""
     r"""|xargs|do|then|else)"""
-    r"""(?:\s+(?:-\S+(?:\s+[^-\s;&|]\S*)?|\d+\w*))*)"""
+    r"""(?:""" + SPACE + r"""+(?:-\S+(?:""" + SPACE + r"""+[^-\s;&|\d]\S*)?|\d[^\s;&|<>]*))*)"""  # its flags and numbers: -u bob, 60
 )
-CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
+CMD = START + GLUE + r"""(?:""" + WRAPPER + SPACE + GLUE + r""")*""" + PATH
 
 # git and its own options, such as -C "my dir", up to the subcommand.
-WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
-GIT = CMD + r"""git(?:\s+-""" + WORD + r"""(?:\s+(?!-)""" + WORD + r""")?)*\s+['"]?"""
+GIT = CMD + r"""git(?:""" + SPACE + r"""+-""" + WORD + r"""(?:""" + SPACE + r"""+(?!-)""" + WORD + r""")?)*""" + SPACE + r"""+['"]?"""
 
 # Everything up to the end of this one command. Used to find flags in any order.
 SAME_CMD = r"""[^;&|\n]*"""
@@ -92,15 +96,7 @@ RULES = [
         "Blocked redirecting a secret file into a command.",
     ),
     (
-        # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
-        # An & inside a web address or in 2>&1 doesn't end the command, and || is not a pipe,
-        # unless it is inside brackets or quotes that are piped: (curl ... || exit 1) | sh.
-        r"""\b(?:curl|wget)\b(?:[^;&\n|]|\|(?!\|)|&(?=[\w>%])|\|\|(?:[^&\n|(){}]*[)}]|[^&\n|(){}'"]*['"](?=\s*\|)))*(?<!\|)\|(?!\|)\s*(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*\s+|\w+=(?:"[^"\n]*"|'[^'\n]*'|\S*)\s+)*""" + PATH +
-        r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
-        "Blocked piping a download into a shell. Download and read it first.",
-    ),
-    (
-        # The same thing without a pipe: bash <(curl ...), sh -c "$(curl ...)", eval/source/. of a download
+        # A download run without a pipe: bash <(curl ...), sh -c "$(curl ...)", eval/source/. of a download
         r"""(?:\b""" + SHELL + r"""\b|\beval\b|\bsource\b|(?:^|(?<=[\s;&|]))\.(?=\s))""" + SAME_CMD + r"""(?:<\(|\$\()\s*(?:curl|wget)\b""",
         "Blocked running a download in a shell. Download and read it first.",
     ),
@@ -136,6 +132,28 @@ COMPILED = [(re.compile(pattern), reason) for pattern, reason in RULES]
 # `git commit -n` skips hooks too, but -n is also a letter in ordinary message text (`-m "add -n flag"`), so
 # this rule runs on a copy where the -m/--message text is blanked. Only this rule: a message can hold $(...).
 COMMIT_N = re.compile(GIT + r"""commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+
+# A pipe into a shell, or into an interpreter reading stdin: | sh, | sudo -E bash, | FOO=1 sh, | python3 -
+PIPE_TO_SHELL = re.compile(
+    r"""(?<!\|)\|(?!\|)\s*(?:(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*|\w+=(?:""" + WORD + r""")?)\s+)*""" + PATH +
+    r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""")
+DOWNLOAD = re.compile(r"""\b(?:curl|wget)\b""")
+# Ends the command before it. An & inside a web address or in 2>&1 doesn't.
+SEPARATOR = re.compile(r""";|\|\||&(?![\w>%])""")
+GROUPED = re.compile(r"""\([^(){}]*\)|\{[^(){}]*\}|"[^"]*"|'[^']*'""")  # (...), {...}, "..." or '...'
+
+
+def pipes_download(command):
+    """True when a download is piped into a shell: `curl x | sh`, or in brackets, `(curl x || exit 1) | sh`."""
+    for pipe in PIPE_TO_SHELL.finditer(command):
+        before, found = command[command.rfind("\n", 0, pipe.start()) + 1:pipe.start()], True
+        while found:  # shrink brackets and quotes to one word, innermost first, so a separator inside doesn't count
+            before, found = GROUPED.subn(lambda m: "curl" if DOWNLOAD.search(m.group(0)) else "q", before)
+        if DOWNLOAD.search(SEPARATOR.split(before)[-1]):
+            return True
+    return False
+
+
 # Bash joins quoted or escaped pieces of one word: r\\m, 'r'm and g"i"t run as rm and git. Unquote those pieces.
 GLUED_QUOTES = re.compile(r"""(['"])([^\s'"]*)\1(?=[\w./-])|(?<=[\w./-])(['"])([^\s'"]*)\3""")
 INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
@@ -160,7 +178,7 @@ HARMLESS = [
     (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
 ]
 # `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
-READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])\s*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
+READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
 
 
 def blank(match):
@@ -172,7 +190,7 @@ def find_reason(command, cwd=""):
     """Return why this command should be denied, or None if it looks fine. Bash joins a line that ends with a
     backslash to the next one, but not in a comment, so the text is checked as written and joined.
     Each is checked again with quoted text blanked."""
-    for text in (command, command.replace("\\\n", "")):
+    for text in dict.fromkeys((command, command.replace("\\\n", ""))):  # once when they are the same
         reason = find_in(text) or find_in(QUOTED.sub(blank, text))
         if reason:
             return reason
@@ -195,6 +213,8 @@ def find_in(command):
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason
+    if pipes_download(normalized):
+        return "Blocked piping a download into a shell. Download and read it first."
     if COMMIT_N.search(MESSAGE.sub(r"\1\2q", normalized)):
         return "Blocked skipping git hooks. Run it yourself if you really mean it."
     return None

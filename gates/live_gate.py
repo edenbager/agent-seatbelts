@@ -26,8 +26,8 @@ BANNED = re.compile(r"\b(not checked|guess|todo|tbd|(?:check|do|fix|verify|test)
 # Judging a result takes two steps: take out the few forms that plainly say "none failed", then any failure word
 # or nonzero exit code left means open. A form not on the list is refused, so when unsure the answer is "open":
 # reword the line. Add a form here only if it can't also describe a failure.
-NOUN, END = r"(?:errors?|failures?)", r"(?=\s*(?:$|[,;)}\]|]|\.(?:\s|$)|in\b|\(|\w+\s*[:=]))"
-CLAUSE = r"(?:^|[,;:({]|\.\s)\s*"  # "exit 0 failed to restart" is not a count, so "0 failed" must open a clause
+NOUN, END = r"(?:errors?|failures?)", r"(?=\s*(?:$|[,;)}\]|#ℹ]|\.(?:\s|$)|(?:in|out of)\b|\(|\w+\s*[:=]))"
+CLAUSE = r"(?:^|[,;:({]|\.\s|[#ℹ]\s)\s*"  # "exit 0 failed to restart" is not a count, so "0 failed" must open a clause
 NONE_FAILED = re.compile("|".join((
     r"(?<![\d.,-])0 (?:errors|failures)\b(?!\s*[:=])",  # 0 errors
     rf"(?:{CLAUSE}|\b(?:found|with|and) )0 \w+ (?:errors|failures)\b(?!\s*[:=])",  # 0 lint errors, but not "exit 0 but errors"
@@ -40,8 +40,8 @@ NONE_FAILED = re.compile("|".join((
     r"\bfixed \d+ (?:errors|failures)\b",  # what was fixed; what is left must still say none
     r"\bexpected failures=\d+",  # unittest's own success line
 )), re.I)
-# errors/failures right after a / is a path, as in example.com/app/errors
-FAILED = re.compile(r"\b(?:fail|fails|failed|failing|failure|error|red)\b|(?<!/)\b(?:errors|failures)\b"
+# \w*error is TypeError and friends (NOERROR is a good DNS answer). errors/failures right after a / is a path, as in example.com/app/errors
+FAILED = re.compile(r"\b(?:fail|fails|failed|failing|failure|(?!noerror)\w*error|red|panicked|not ok)\b|(?<!/)\b(?:errors|failures)\b"
                     r"|\b(?:exit(?:ed)?(?: with)?(?: code| status)?|rc|returncode)\s*[:= ]\s*-?[1-9]", re.I)
 
 
@@ -49,6 +49,12 @@ def rule_ids(rules_path):
     """Ids in rule order, from bullets that start with one: '- BL1 ', '- BL1: ', '* **BL1** '."""
     with open(rules_path, encoding="utf-8") as f:
         return re.findall(r"^[-*+]\s+\**(BL\d+)\b(?![-/])", f.read(), re.M)
+
+
+def failure_word(ans):
+    """The word in an answer's result that names a failure, or "" when nothing does."""
+    m = FAILED.search(NONE_FAILED.sub(" ", ans.partition("->")[2]))
+    return m.group(0) if m else ""
 
 
 def answer_ok(ans):
@@ -65,7 +71,7 @@ def answer_ok(ans):
         m = re.match(r"cannot:\s*(.+?);\s*limit:\s*(.+)$", ans, re.I)
         return bool(m and m.group(1).strip() and m.group(2).strip())
     left, sep, right = ans.partition("->")
-    return bool(sep and left.strip() and right.strip() and not FAILED.search(NONE_FAILED.sub(" ", right)))
+    return bool(sep and left.strip() and right.strip() and not failure_word(ans))
 
 
 def not_checked_bullets(lines):
@@ -100,15 +106,18 @@ def check(plan, rules_path):
             text = f.read()
     lines = text.splitlines()
     digest = plan_hash(text)
-    open_ids = []
+    open_ids, said = [], []
     for i in ids:
         answers = [m.group(1) for l in lines if (m := re.match(rf"^\s*[-*]?\s*{i}:(.*)$", l))]
         if not answers or not all(answer_ok(a) for a in answers):
             open_ids.append(i)
+            said += [f'{i} says "{w}"' for a in answers if (w := failure_word(a))][:1]
     nc = not_checked_bullets(lines)
     done = len(ids) - len(open_ids)
     if open_ids or nc:
         parts = ([f"open: {' '.join(open_ids)}"] if open_ids else []) + ([f"not-checked:{len(nc)}"] if nc else [])
+        if said:
+            parts.append(f"({', '.join(said)}: if nothing failed, reword the line)")
         return f"gate: FAIL {done}/{len(ids)} {' '.join(parts)} {plan}", 1
     return f"gate: PASS {done}/{len(ids)} {plan} sha:{digest}", 0
 
