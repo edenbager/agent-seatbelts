@@ -48,6 +48,26 @@ def load_config(root):
     }
 
 
+def config_changed(root):
+    """True when seatbelts.json here isn't the one on origin's default branch: an agent could widen safe_dirs just
+    before it merges. Origin is asked for that branch, because main_branch comes from the file being checked."""
+    def git(*args):
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                              env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+    default = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", git("ls-remote", "--symref", "origin", "HEAD").stdout, re.M)
+    if not default:
+        deny("could not read origin's default branch")
+    # The full ref name: a local branch or tag can also be called origin/main.
+    ref = f"refs/remotes/origin/{default.group(1)}"
+    if git("fetch", "-q", "origin", f"+refs/heads/{default.group(1)}:{ref}").returncode:
+        deny("could not fetch origin's default branch")
+    theirs = git("show", f"{ref}:./{CONFIG}")
+    if theirs.returncode:
+        return False  # none there yet: first setup
+    with open(os.path.join(root, CONFIG), encoding="utf-8") as f:
+        return f.read() != theirs.stdout
+
+
 def safe(path, cfg):
     """Content: under a safe_dirs folder, or exactly one of safe_files (README.md.sh is not README.md)."""
     return path.startswith(cfg["safe_dirs"]) or path in cfg["safe_files"]
@@ -132,6 +152,8 @@ def main():
         cfg = load_config(root)
         if not override:
             deny("merges are off by default")
+        if config_changed(root):
+            deny(f"{CONFIG} here differs from the one on origin's default branch, and it decides what is safe to merge")
         if "command" in tool_input:  # Bash
             found = pr_from_gh(tool_input["command"])
             if found is None:

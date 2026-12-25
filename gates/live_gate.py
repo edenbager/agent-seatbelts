@@ -24,13 +24,19 @@ DEFAULT_RULES = os.path.join(ROOT, "gates", "before-live.example.md")
 # "later" alone is allowed: a cannot: reason may say a screen "opens only later" (BL6 in the rules file).
 BANNED = re.compile(r"\b(not checked|guess|todo|tbd|(?:check|do|fix|verify|test) later)\b", re.I)
 # A result that reports a failure is not a pass, whatever its form.
-FAILED = re.compile(r"\b(fail|failed|error|red)\b", re.I)
+# Plurals count only with a number above 0, so "Failures: 0" and "no warnings or errors" are fine.
+COUNTED = r"(?:fail(?:ed|ing|ures?)|errors?)"
+FAILED = re.compile(rf"\b(?:fail|fails|failed|error|red)\b|\b[1-9]\d* (?:tests? )?{COUNTED}\b"
+                    rf"|(?<!\bexpected )\b{COUNTED}\s*[:=]\s*[1-9]", re.I)
+# "12 passed, 0 failed" reports success, so this form is taken out before looking for FAILED. It must stand between
+# commas, because in "exit 0 failed to restart" the 0 isn't a count.
+ZERO = re.compile(r"(?:^|,)\s*0 (?:tests? )?(?:fail|failed)\s*(?=,|$)", re.I)
 
 
 def rule_ids(rules_path):
-    """Ids in rule order, from bullets that start '- BLn '."""
+    """Ids in rule order, from bullets that start with one: '- BL1 ', '- BL1: ', '* **BL1** '."""
     with open(rules_path, encoding="utf-8") as f:
-        return re.findall(r"^- (BL\d+) ", f.read(), re.M)
+        return re.findall(r"^[-*+]\s+\**(BL\d+)\b(?![-/])", f.read(), re.M)
 
 
 def answer_ok(ans):
@@ -47,7 +53,7 @@ def answer_ok(ans):
         m = re.match(r"cannot:\s*(.+?);\s*limit:\s*(.+)$", ans, re.I)
         return bool(m and m.group(1).strip() and m.group(2).strip())
     left, sep, right = ans.partition("->")
-    return bool(sep and left.strip() and right.strip() and not FAILED.search(right))
+    return bool(sep and left.strip() and right.strip() and not FAILED.search(ZERO.sub("", right)))
 
 
 def not_checked_bullets(lines):

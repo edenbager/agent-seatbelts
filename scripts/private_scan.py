@@ -25,7 +25,7 @@ def load_words(root):
     raw = os.environ.get("PRIVATE_WORDS", "")
     path = pathlib.Path(root) / LIST_FILE
     if path.is_file():
-        raw += "\n" + path.read_text(encoding="utf-8")
+        raw += "\n" + path.read_text(encoding="utf-8-sig")  # -sig: skip a byte order mark
     words = []
     for line in raw.replace(",", "\n").splitlines():
         line = line.strip()
@@ -40,14 +40,15 @@ def git(root, *args):
 
 def files(root, staged):
     """(path, text) for each tracked or staged text file."""
+    # -z: without it git writes a Hebrew or accented name as "\\327\\234...", and that file would be skipped.
     if staged:
-        names = git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR").decode().splitlines()
+        names = git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
         read = lambda n: git(root, "show", f":{n}")
     else:
-        names = git(root, "ls-files").decode().splitlines()
+        names = git(root, "ls-files", "-z")
         read = lambda n: (pathlib.Path(root) / n).read_bytes()
-    for name in names:
-        if name == LIST_FILE:
+    for name in os.fsdecode(names).split("\0"):
+        if not name or name == LIST_FILE:
             continue
         try:
             yield name, read(name).decode("utf-8")
@@ -89,7 +90,7 @@ def main(argv):
         return 1
     hits = scan(root, words, staged=staged)
     for h in hits:
-        print(h)
+        print(h.encode(sys.stdout.encoding, "backslashreplace").decode(sys.stdout.encoding))
     print(f"private_scan: {'FAIL' if hits else 'ok'} ({len(words)} words, {len(hits)} hits)")
     return 1 if hits else 0
 

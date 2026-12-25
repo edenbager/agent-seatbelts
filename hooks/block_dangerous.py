@@ -16,7 +16,7 @@ import sys
 # Places a new command can begin: start of text, after a separator, inside
 # $(...), or inside `bash -c` / `eval`. Requiring one of these is what stops
 # `git commit -m "remove rm -rf"` from being blocked.
-START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\s+|\beval\s+)"""
+START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|k)?sh\s+(?:[-+]{1,2}\w[\w-]*\s+(?:[^-+\s;&|][^\s;&|]*\s+)?)*-\w*c\s+|\beval\s+)"""
 
 # Things allowed between that start and the real command: quotes, a backslash
 # (\rm), FOO=bar assignments, wrappers (sudo, xargs, ...), then a path (/bin/).
@@ -28,6 +28,10 @@ WRAPPER = (
     r"""(?:\s+(?:-\S+(?:\s+[^-\s;&|]\S*)?|\d+\w*))*)"""
 )
 CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
+
+# git and its own options, such as -C "my dir", up to the subcommand.
+WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
+GIT = CMD + r"""git(?:\s+-""" + WORD + r"""(?:\s+""" + WORD + r""")?)*\s+['"]?"""
 
 # Everything up to the end of this one command. Used to find flags in any order.
 SAME_CMD = r"""[^;&|\n]*"""
@@ -67,7 +71,7 @@ RULES = [
     ),
     (
         # git push with -f, --force, --force-with-lease, or a +branch refspec.
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?push['"]?(?=""" + SAME_CMD +
+        GIT + r"""push['"]?(?=""" + SAME_CMD +
         r"""\s['"]?(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force|\+\S|--mirror\b))""",
         "Blocked force push. Run it yourself if you really mean it.",
     ),
@@ -89,7 +93,8 @@ RULES = [
     ),
     (
         # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
-        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env(?:\s+-\S+)*\s+)?""" + PATH +
+        # An & inside a web address or in 2>&1 doesn't end the command, and || is not a pipe.
+        r"""\b(?:curl|wget)\b(?:[^;&\n|]|\|(?!\|)|&(?=[\w>%]))*(?<!\|)\|(?!\|)\s*(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*\s+)*""" + PATH +
         r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
         "Blocked piping a download into a shell. Download and read it first.",
     ),
@@ -101,7 +106,7 @@ RULES = [
     (
         # git's own hooks run the secret scan and checks, so the agent may not skip them.
         # `-n` means the same as --no-verify only for commit; on push it's a dry run.
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:(?:commit|push|merge)['"]?(?=""" + SAME_CMD +
+        GIT + r"""(?:(?:commit|push|merge)['"]?(?=""" + SAME_CMD +
         r"""\s['"]?--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?\b))""",
         "Blocked skipping git hooks. Run it yourself if you really mean it.",
     ),
@@ -120,7 +125,7 @@ RULES = [
     ),
     (
         # Settings deny `git reset --hard` and `git clean -f`; this catches the wrapped forms (bash -c, sudo).
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
+        GIT + r"""(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
         r"""|clean['"]?(?=""" + SAME_CMD + r"""\s(?:-[a-zA-Z]*f|--force\b)))""",
         "Blocked a git command that throws away work (reset --hard, clean -f). Run it yourself if you mean it.",
     ),
@@ -129,7 +134,7 @@ COMPILED = [(re.compile(pattern), reason) for pattern, reason in RULES]
 
 # `git commit -n` skips hooks too, but -n is also a letter in ordinary message text (`-m "add -n flag"`), so
 # this rule runs on a copy where the -m/--message text is blanked. Only this rule: a message can hold $(...).
-COMMIT_N = re.compile(CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+COMMIT_N = re.compile(GIT + r"""commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
 # Bash joins quoted or escaped pieces of one word: r\\m, 'r'm and g"i"t run as rm and git. Unquote those pieces.
 GLUED_QUOTES = re.compile(r"""(['"])([^\s'"]*)\1(?=[\w./-])|(?<=[\w./-])(['"])([^\s'"]*)\3""")
 INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
@@ -138,7 +143,12 @@ GREP_PATTERN = re.compile(r"""\b((?:e|f)?grep|rg|ag)((?:\s+-\S+)*)\s+(['"])[^'"\
 MESSAGE = re.compile(r"""(-[a-zA-Z]*m|--message)(=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
 
 def find_reason(command, cwd=""):
-    """Return why this command should be denied, or None if it looks fine."""
+    """Return why this command should be denied, or None if it looks fine. Bash joins a line that ends with a
+    backslash to the next one, but not in a comment, so the text is checked as written and joined."""
+    return find_in(command) or find_in(command.replace("\\\n", ""))
+
+
+def find_in(command):
     # r''m and r""m run as rm, so remove empty quotes before matching.
     normalized = re.sub(r"""''|\"\"""", "", command)
     for _ in range(3):  # 'r''m' -> rm takes more than one pass
