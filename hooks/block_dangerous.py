@@ -22,7 +22,7 @@ START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|
 # (\rm), FOO=bar assignments, wrappers (sudo, xargs, ...), then a path (/bin/).
 PATH = r"""(?:[^\s;&|'"]*/)?"""
 WRAPPER = (
-    r"""(?:\w+=\S*|\d*[<>]{1,2}&?[^\s;&|(]+|""" + PATH +  # FOO=bar, or a redirect like 2>/dev/null
+    r"""(?:\w+=(?:"[^"\n]*"|'[^'\n]*'|\S*)|\d*[<>]{1,2}&?[^\s;&|(]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
     r"""(?:sudo|doas|exec|command|builtin|env|nohup|time|nice|ionice|chrt|caffeinate|unbuffer|timeout|stdbuf"""
     r"""|xargs|do|then|else)"""
     r"""(?:\s+(?:-\S+(?:\s+[^-\s;&|]\S*)?|\d+\w*))*)"""
@@ -31,13 +31,13 @@ CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
 
 # git and its own options, such as -C "my dir", up to the subcommand.
 WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
-GIT = CMD + r"""git(?:\s+-""" + WORD + r"""(?:\s+""" + WORD + r""")?)*\s+['"]?"""
+GIT = CMD + r"""git(?:\s+-""" + WORD + r"""(?:\s+(?!-)""" + WORD + r""")?)*\s+['"]?"""
 
 # Everything up to the end of this one command. Used to find flags in any order.
 SAME_CMD = r"""[^;&|\n]*"""
 
-# .env, .envrc or .env.something, but not .env.example, which holds no real secrets.
-ENV_FILE = r"""\.env(?:rc)?(?!\.example(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
+# .env, .envrc or .env.something, but not .env.example or .env.sample, which hold no real secrets.
+ENV_FILE = r"""\.env(?:rc)?(?!\.(?:example|sample)(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
 
 # A path that is an env file or inside a secrets/ directory.
 SENSITIVE = (
@@ -49,7 +49,7 @@ SENSITIVE = (
 # is read. It must end right after the destination: `cp .env.example .env /tmp/`
 # copies the real .env out, so that form stays blocked, and so does any -t/--target-directory.
 COPY_FROM_EXAMPLE = re.compile(
-    r"""\bcp(?:\s+-(?![a-zA-Z]*t)[a-zA-Z]+)*\s+['"]?[^\s;&|'"]*\.env\.example['"]?"""
+    r"""\bcp(?:\s+-(?![a-zA-Z]*t)[a-zA-Z]+)*\s+['"]?[^\s;&|'"]*\.env\.(?:example|sample)['"]?"""
     r"""\s+['"]?[^\s;&|'"]*\.env(?:\.[\w.-]+)?['"]?(?=\s*(?:$|[;&|\n)'"]))"""
 )
 
@@ -93,8 +93,9 @@ RULES = [
     ),
     (
         # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
-        # An & inside a web address or in 2>&1 doesn't end the command, and || is not a pipe.
-        r"""\b(?:curl|wget)\b(?:[^;&\n|]|\|(?!\|)|&(?=[\w>%]))*(?<!\|)\|(?!\|)\s*(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*\s+)*""" + PATH +
+        # An & inside a web address or in 2>&1 doesn't end the command, and || is not a pipe,
+        # unless it is inside brackets or quotes that are piped: (curl ... || exit 1) | sh.
+        r"""\b(?:curl|wget)\b(?:[^;&\n|]|\|(?!\|)|&(?=[\w>%])|\|\|(?:[^&\n|(){}]*[)}]|[^&\n|(){}'"]*['"](?=\s*\|)))*(?<!\|)\|(?!\|)\s*(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*\s+|\w+=(?:"[^"\n]*"|'[^'\n]*'|\S*)\s+)*""" + PATH +
         r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
         "Blocked piping a download into a shell. Download and read it first.",
     ),
@@ -142,13 +143,45 @@ INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
 GREP_PATTERN = re.compile(r"""\b((?:e|f)?grep|rg|ag)((?:\s+-\S+)*)\s+(['"])[^'"\n]*\3""")
 MESSAGE = re.compile(r"""(-[a-zA-Z]*m|--message)(=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
 
+# Quoted text with a space, newline or separator in it: blanked in a second copy, so that in
+# `git commit -m "a; b" --no-verify` the ; doesn't look like the end of the command. A "$(cat <<EOF ... EOF)" message
+# is taken as one piece, because it can hold quotes. A comment is kept, so its apostrophe doesn't open a quote.
+QUOTED = re.compile(
+    r"""(?P<keep>\\.|(?<!\S)\#[^\n]*)|"\$\(cat\s+<<-?\s*(?P<q>['"]?)(?P<end>\w+)(?P=q)\n.*?\n\s*(?P=end)\s*\)["]"""
+    r"""|"(?:[^"\\]|\\.)*"|'[^']*'""", re.DOTALL)
+
+# Harmless forms that name a secret file without reading it. Each is taken out, and the rest is still checked.
+HARMLESS = [
+    # `ls | grep .env`: with a pipe in front and nothing after it, the name is the search pattern.
+    (re.compile(r"""(\|\s*[ef]?grep(?:\s+-[civnowxEFq]+)*)\s+(?:\.env[\w.-]*|secrets)(?=\s*(?:$|[;&|\n)]))"""), r"\1 q"),
+    # tar --exclude=.env, rsync --exclude .env: left out, not read.
+    (re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])"""), r"\1=q"),
+    # pytest runs a folder of tests called tests/secrets.
+    (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
+]
+# `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
+READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])\s*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
+
+
+def blank(match):
+    text = match.group(0)
+    return text if match.group("keep") or not re.search(r"[\s;&|]", text) else "q"
+
+
 def find_reason(command, cwd=""):
     """Return why this command should be denied, or None if it looks fine. Bash joins a line that ends with a
-    backslash to the next one, but not in a comment, so the text is checked as written and joined."""
-    return find_in(command) or find_in(command.replace("\\\n", ""))
+    backslash to the next one, but not in a comment, so the text is checked as written and joined.
+    Each is checked again with quoted text blanked."""
+    for text in (command, command.replace("\\\n", "")):
+        reason = find_in(text) or find_in(QUOTED.sub(blank, text))
+        if reason:
+            return reason
+    return None
 
 
 def find_in(command):
+    # Before empty quotes go: `git config core.hooksPath ''` writes a value.
+    command = READ_HOOKS_PATH.sub(r"\1q", command)
     # r''m and r""m run as rm, so remove empty quotes before matching.
     normalized = re.sub(r"""''|\"\"""", "", command)
     for _ in range(3):  # 'r''m' -> rm takes more than one pass
@@ -157,6 +190,8 @@ def find_in(command):
     normalized = GREP_PATTERN.sub(r"\1\2 q", normalized)
     # Remove only the safe copy, so anything chained after it is still checked.
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
+    for pattern, replacement in HARMLESS:
+        normalized = pattern.sub(replacement, normalized)
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason
