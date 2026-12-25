@@ -5,8 +5,9 @@ A plan has one line per id, in one of three forms:
 - `BLn: <tool or command> -> <output line>`
 - `BLn: cannot: <reason>; limit: <what keeps the damage small>`
 - `BLn: n/a: <reason>`
-Words "not checked", "guess", "todo", "tbd" and "check/do/fix/verify/test later" fail the line; a result that says FAIL,
-ERROR or RED fails it too. Every run checks every current id. A `## Not checked` section fails unless each bullet starts `cannot:`.
+Words "not checked", "guess", "todo", "tbd" and "check/do/fix/verify/test later" fail the line. So does a result
+that names a failure (fail, error, red, or a nonzero exit code), unless it plainly counts none: "0 failed", "errors: 0", "no new errors".
+A sentence the gate can't read as zero is refused, even a true one: write "blocked as expected", not "exit 1, as expected". Every run checks every current id. A `## Not checked` section fails unless each bullet starts `cannot:`.
 `GATE_SKIP="<reason>"` = a fault hurting customers now; it needs `--log`, so the skip is recorded.
 
 Each row was added or sharpened after something reached a live system that it should have caught. Copy this file,

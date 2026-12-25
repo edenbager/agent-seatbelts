@@ -8,7 +8,7 @@ Reads the check ids (BL1, BL2, ...) from the rules file (default gates/before-li
   "BLn: n/a: <reason>"
 Prints one line; rc 0 = PASS, rc 1 = FAIL, rc 2 = usage or a missing file. Every run checks every current id.
 With --log (or GATE_LOG) the line is appended with the date; a PASS line carries the plan's content hash (audit only).
-An answer whose result says FAIL, FAILED, ERROR or RED is open. Duplicate ids in the rules file = FAIL.
+An answer whose result names a failure is open, unless it plainly counts zero of them. Duplicate ids in the rules file = FAIL.
 GATE_SKIP="<reason>" = a live fault hurting customers now: needs --log (or GATE_LOG), prints "gate: SKIP <reason>", rc 0.
 """
 import argparse
@@ -23,14 +23,26 @@ DEFAULT_RULES = os.path.join(ROOT, "gates", "before-live.example.md")
 # Open words: a line that still says one of these is not an answer.
 # "later" alone is allowed: a cannot: reason may say a screen "opens only later" (BL6 in the rules file).
 BANNED = re.compile(r"\b(not checked|guess|todo|tbd|(?:check|do|fix|verify|test) later)\b", re.I)
-# A result that reports a failure is not a pass, whatever its form.
-# Plurals count only with a number above 0, so "Failures: 0" and "no warnings or errors" are fine.
-COUNTED = r"(?:fail(?:ed|ing|ures?)|errors?)"
-FAILED = re.compile(rf"\b(?:fail|fails|failed|error|red)\b|\b[1-9]\d* (?:tests? )?{COUNTED}\b"
-                    rf"|(?<!\bexpected )\b{COUNTED}\s*[:=]\s*[1-9]", re.I)
-# "12 passed, 0 failed" reports success, so this form is taken out before looking for FAILED. It must stand between
-# commas, because in "exit 0 failed to restart" the 0 isn't a count.
-ZERO = re.compile(r"(?:^|,)\s*0 (?:tests? )?(?:fail|failed)\s*(?=,|$)", re.I)
+# Judging a result takes two steps: take out the few forms that plainly say "none failed", then any failure word
+# or nonzero exit code left means open. A form not on the list is refused, so when unsure the answer is "open":
+# reword the line. Add a form here only if it can't also describe a failure.
+NOUN, END = r"(?:errors?|failures?)", r"(?=\s*(?:$|[,;)}\]|]|\.(?:\s|$)|in\b|\(|\w+\s*[:=]))"
+CLAUSE = r"(?:^|[,;:({]|\.\s)\s*"  # "exit 0 failed to restart" is not a count, so "0 failed" must open a clause
+NONE_FAILED = re.compile("|".join((
+    r"(?<![\d.,-])0 (?:errors|failures)\b(?!\s*[:=])",  # 0 errors
+    rf"(?:{CLAUSE}|\b(?:found|with|and) )0 \w+ (?:errors|failures)\b(?!\s*[:=])",  # 0 lint errors, but not "exit 0 but errors"
+    rf"{CLAUSE}0 (?:tests? )?(?:fail|failed|failing)\b{END}",  # 0 failed
+    rf"{CLAUSE}(?:tests? )?(?:fail|failed|failing|{NOUN})\s*[:=]?\s*0{END}",  # fail 0, failed: 0
+    rf"\b{NOUN}\s*[:=]\s*(?:0|none){END}",  # HTTP 500 errors: 0
+    rf"\"(?:failed|{NOUN})\"\s*:\s*(?:0|\[\]){END}",  # {"errors": 0}
+    rf"\bfailed=0{END}",  # ok=3 failed=0
+    r"\bno (?:new )?(?:\w+ )?(?:\w+ (?:or|and) )?(?:errors|failures)\b(?!\s*[:=])",  # no 500 errors, no warnings or errors
+    r"\bfixed \d+ (?:errors|failures)\b",  # what was fixed; what is left must still say none
+    r"\bexpected failures=\d+",  # unittest's own success line
+)), re.I)
+# errors/failures right after a / is a path, as in example.com/app/errors
+FAILED = re.compile(r"\b(?:fail|fails|failed|failing|failure|error|red)\b|(?<!/)\b(?:errors|failures)\b"
+                    r"|\b(?:exit(?:ed)?(?: with)?(?: code| status)?|rc|returncode)\s*[:= ]\s*-?[1-9]", re.I)
 
 
 def rule_ids(rules_path):
@@ -53,7 +65,7 @@ def answer_ok(ans):
         m = re.match(r"cannot:\s*(.+?);\s*limit:\s*(.+)$", ans, re.I)
         return bool(m and m.group(1).strip() and m.group(2).strip())
     left, sep, right = ans.partition("->")
-    return bool(sep and left.strip() and right.strip() and not FAILED.search(ZERO.sub("", right)))
+    return bool(sep and left.strip() and right.strip() and not FAILED.search(NONE_FAILED.sub(" ", right)))
 
 
 def not_checked_bullets(lines):
