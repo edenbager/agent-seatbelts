@@ -146,13 +146,18 @@ GROUPED = re.compile(r"""\([^(){}]*\)|\{[^(){}]*\}|"[^"]*"|'[^']*'""")  # (...),
 def pipes_download(command):
     """True when a download is piped into a shell: `curl x | sh`, or in brackets, `(curl x || exit 1) | sh`."""
     for pipe in PIPE_TO_SHELL.finditer(command):
-        before, found = command[command.rfind("\n", 0, pipe.start()) + 1:pipe.start()], True
+        before = command[command.rfind("\n", 0, pipe.start()) + 1:pipe.start()]
         if before.count('"') % 2:  # a quote opened on an earlier line: look further back
-            before = command[max(0, pipe.start() - 2000):pipe.start()]
-        while found:  # shrink brackets and quotes to one word, innermost first, so a separator inside doesn't count
-            before, found = GROUPED.subn(lambda m: "curl" if DOWNLOAD.search(m.group(0)) else "q", before)
-        if DOWNLOAD.search(SEPARATOR.split(before)[-1]):
-            return True
+            before = command[min(pipe.start() - len(before), max(0, pipe.start() - 2000)):pipe.start()]
+        parts = [before]
+        if before.count('"') % 2 and "$(" in before:  # "$(bash -c "curl x" | sh)": the pipe can be inside the last $(
+            parts.append(before[before.rindex("$(") + 2:])
+        for part in parts:
+            found = True
+            while found:  # shrink brackets and quotes to one word, innermost first, so a separator inside doesn't count
+                part, found = GROUPED.subn(lambda m: " curl " if DOWNLOAD.search(m.group(0)) else " q ", part)
+            if DOWNLOAD.search(SEPARATOR.split(part)[-1]):
+                return True
     return False
 
 
@@ -170,16 +175,20 @@ QUOTED = re.compile(
     r"""(?P<keep>\\.|(?<!\S)\#[^\n]*)|"\$\(cat\s+<<-?\s*(?P<q>['"]?)(?P<end>\w+)(?P=q)\n.*?\n\s*(?P=end)\s*\)["]"""
     r"""|"(?:[^"\\]|\\.)*"|'[^']*'""", re.DOTALL)
 
-EXCLUDE = re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])""")
+EXCLUDE = re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w.*-]+(/?)\2(?=$|[\s;&|)])""")
+# tar counts an --exclude only before the first path, so only this part of it is read: its flags, `-f name` and excludes.
+TAR_START = re.compile(r"""\btar(?:\s+[cvzjJpa]+f\s+[\w./][\w./-]*(?=\s))?(?:\s+(?:-[a-zA-Z]*f\s+[\w./][\w./-]*|-[a-zA-Z]+"""
+                       r"""|--exclude(?:=|\s+)['"]?[\w.*-]+['"]?)(?=\s))+""")
 # Harmless forms that name a secret file without reading it. Each is taken out, and the rest is still checked.
 HARMLESS = [
     # `ls | grep .env`: with a pipe in front, the name is the search pattern. Only when nothing after it can take
     # the names it prints and read those files: no other pipe, and no closing bracket or backtick.
     (re.compile(r"""(\|\s*[ef]?grep(?:\s+-[civnowxEFq]+)*)\s+(?:\.env[\w.-]*|secrets)(?=\s*(?:$|(?:;|&&|\n)[^|)}`]*\Z))"""), r"\1 q"),
     # tar --exclude=.env, rsync --exclude .env: left out, not read.
-    (re.compile(r"""\b(?:tar|rsync)\b[^;&|\n]*"""), lambda m: EXCLUDE.sub(r"\1=q", m.group(0))),
+    (TAR_START, lambda m: EXCLUDE.sub(r"\1=q", m.group(0) + " ")[:-1]),
+    (re.compile(r"""\brsync\b[^;&|\n]*"""), lambda m: EXCLUDE.sub(r"\1=q", m.group(0))),
     # pytest runs a folder of tests called tests/secrets.
-    (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
+    (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]{0,300}\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
 ]
 # python3 -c "import secrets; print(secrets.token_hex())": Python's own module for random keys, not the folder.
 # But -c looks in the current folder first, so a project's own secrets.py would win. So it counts as harmless only

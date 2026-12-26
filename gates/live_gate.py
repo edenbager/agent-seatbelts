@@ -49,7 +49,7 @@ SECOND_COUNT = re.compile(r"\b(?:errors?|failures?|fail|failed|failing)\b(?:\s*[
                           r"\s*[1-9]\d*\s*(?:in\b|\()", re.I)
 
 # "0 failed, 3 timed out": a line that counts zero failures can still say that something went wrong in other words.
-TROUBLE_WORD = (r"(?:timed out|time ?out|abort(?:ed)?|cancell?ed|killed|crashed|interrupted|flaky|refused|denied|unhealthy|unreachable|segmentation fault"
+TROUBLE_WORD = (r"(?:timed ?out|time ?out|errored|xpass|abort(?:ed)?|cancell?ed|killed|crashed|interrupted|flaky|refused|denied|unhealthy|unreachable|segmentation fault"
                 r"|core dumped|reset by peer|did not|didn't|not met)")
 NO_TROUBLE = re.compile(rf"(?<![\d.,-])0 (?:tests? )?{TROUBLE_WORD}\b|\b{TROUBLE_WORD}\"?\s*[:=]?\s*(?:0\b(?!\.)|false\b)", re.I)
 TROUBLE = re.compile(rf"\b{TROUBLE_WORD}\b|\bexited \([1-9]", re.I)
