@@ -179,12 +179,14 @@ HARMLESS = [
 ]
 # python3 -c "import secrets": Python's own module for random keys, not the folder. But -c looks in the current folder
 # first, so a project's own secrets.py would win: the exception holds only while every name used is the module's own.
-SECRETS_MODULE = (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=\s*(?:[;,'"]|import\b|as\b))"""), r"\1q")
+SECRETS_MODULE = (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=[ \t]*\n|\s*(?:[;,'"]|import\b))"""), r"\1q")
 OWN_NAME = r"""(?:token_(?:bytes|hex|urlsafe)|choice|randbelow|randbits|compare_digest|SystemRandom)\b"""
 OTHER_NAME = re.compile(
     r"""\bsecrets\s*\.\s*(?!""" + OWN_NAME + r""")"""  # secrets.API_KEY, secrets.py
     r"""|\bsecrets\s+as\b"""
     r"""|\bfrom\s+secrets\s+import\s+(?!""" + OWN_NAME + r"""(?:\s+as\s+\w+)?(?:\s*,\s*""" + OWN_NAME + r"""(?:\s+as\s+\w+)?)*\s*(?:[;'"\n]|$))""")
+# What is left after the import must be the module's own calls: not open("secrets/key.txt"), vars(secrets) or s = secrets.
+OTHER_SECRETS = re.compile(r"""\bsecrets\b(?!\s*\.\s*""" + OWN_NAME + r""")""")
 # `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
 READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
 
@@ -219,7 +221,9 @@ def find_in(command):
     for pattern, replacement in HARMLESS:
         normalized = pattern.sub(replacement, normalized)
     if not OTHER_NAME.search(normalized):
-        normalized = SECRETS_MODULE[0].sub(SECRETS_MODULE[1], normalized)
+        module_out = SECRETS_MODULE[0].sub(SECRETS_MODULE[1], normalized)
+        if not OTHER_SECRETS.search(module_out) and not re.search(SENSITIVE, module_out):  # nor an .env anywhere
+            normalized = module_out
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason

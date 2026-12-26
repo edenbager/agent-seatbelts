@@ -43,9 +43,9 @@ NONE_FAILED = re.compile("|".join((
 # \w*error is TypeError and friends (NOERROR is a good DNS answer). errors/failures right after a / is a path, as in example.com/app/errors
 FAILED = re.compile(r"\b(?:fail|fails|failed|failing|failure|(?!noerror)\w*error|red|panicked|not ok)\b|(?<!/)\b(?:errors|failures)\b"
                     r"|\b(?:exit(?:ed)?(?: with)?(?: code| status)?|rc|returncode)\s*[:= ]\s*-?[1-9]"
-                    r"|\bunreachable\s*[:=]\s*[1-9]|\b[1-9]\d* unreachable\b", re.I)
+                    r"|\bunreachable\"?\s*[:=]\s*[1-9]|(?<![=\d])\b[1-9]\d*(?: hosts?)? unreachable\b(?!\s*[:=])", re.I)
 # "0 failed in unit, 5 in e2e": the second count is of failures too, but only the first one says so.
-SECOND_COUNT = re.compile(r"\b(?:errors?|failures?|fail|failed|failing)\b\s*[:=]?\s*0?\s*(?:in\s+|\()[a-z][^,;\n]{0,80}?(?:[,;]|\band\b|\bbut\b)"
+SECOND_COUNT = re.compile(r"\b(?:errors?|failures?|fail|failed|failing)\b(?:\s*[:=])?(?:\s*0)?\s*(?:in\s+|\()[a-z][^,;\n]{0,80}?(?:[,;]|\band\b|\bbut\b)"
                           r"\s*[1-9]\d*\s*(?:in\b|\()", re.I)
 
 
