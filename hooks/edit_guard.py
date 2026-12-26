@@ -4,15 +4,16 @@
 Two checks, each built after a real agent mistake:
 1. Stale guard file: the agent edited a hook on a branch whose copy was 35 lines behind main, so its
    "fix" would have silently undone newer guard work. An edit to a guarded path (the `guarded` list in
-   seatbelts.json) is denied when origin/main changed that file after this branch split off.
+   seatbelts.json) is denied when main (`main_branch` there) changed that file on origin after this branch split off.
 2. Made-up path: the agent called Edit with a placeholder path. A path with <, >, "/path/to/",
-   "placeholder" or "..." in it is denied unless it exists: Write would create a junk file.
+   the word "placeholder" or "..." in it is denied unless it exists: Write would create a junk file.
+   Real names pass: ImagePlaceholder.tsx, and Next.js folders like [...slug].
 
 Two ways in:
 - PreToolUse hook on Edit|Write (JSON on stdin).
 - `python3 hooks/edit_guard.py --staged`: the pre-commit hook checks staged files, so a commit from any
   terminal is caught too.
-origin/main is only as new as the last `git fetch`. Any error allows the edit: a broken check must never
+origin's main is only as new as the last `git fetch`. Any error allows the edit: a broken check must never
 trap a session.
 """
 import json
@@ -23,7 +24,7 @@ import sys
 
 EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 DEFAULT_GUARDED = ("hooks/", "gates/", "git-hooks/", ".github/")
-PLACEHOLDER = re.compile(r"[<>]|/path/to/|placeholder|\.\.\.", re.IGNORECASE)
+PLACEHOLDER = re.compile(r"[<>]|/path/to/|(?<![a-z])placeholder(?![a-z])|(?<!\[)\.\.\.|\[\.\.\.(?!\w+\])", re.IGNORECASE)
 
 
 def git(cwd, *args):
@@ -32,33 +33,34 @@ def git(cwd, *args):
     return out.returncode, out.stdout.strip()
 
 
-def guarded(root):
-    """Guarded path prefixes from seatbelts.json, or None when this repo has no config (check off)."""
+def config(root):
+    """(guarded path prefixes, origin's main branch) from seatbelts.json, or (None, None) with no config (check off)."""
     cfg = pathlib.Path(root) / "seatbelts.json"
     if not cfg.is_file():
-        return None
-    return tuple(json.loads(cfg.read_text(encoding="utf-8")).get("guarded", DEFAULT_GUARDED))
+        return None, None
+    cfg = json.loads(cfg.read_text(encoding="utf-8"))
+    return tuple(cfg.get("guarded", DEFAULT_GUARDED)), "origin/" + cfg.get("main_branch", "main")
 
 
 def stale_reason(root, rel):
-    """A reason string if origin/main changed rel after HEAD split off, else None."""
-    prefixes = guarded(root)
+    """A reason string if origin's main changed rel after HEAD split off, else None."""
+    prefixes, main = config(root)
     if not prefixes or not rel.startswith(prefixes):
         return None
-    rc, base = git(root, "merge-base", "HEAD", "origin/main")
+    rc, base = git(root, "merge-base", "HEAD", main)
     if rc or not base:
         return None
-    rc, _ = git(root, "diff", "--quiet", base, "origin/main", "--", rel)
+    rc, _ = git(root, "diff", "--quiet", base, main, "--", rel)
     if rc != 1:  # 0 = main did not touch it since the split; anything else = git error, allow
         return None
-    rc, _ = git(root, "diff", "--quiet", "HEAD", "origin/main", "--", rel)
+    rc, _ = git(root, "diff", "--quiet", "HEAD", main, "--", rel)
     if rc == 0:  # the branch already holds main's copy (cherry-pick, merge): nothing to be behind
         return None
     _, branch = git(root, "branch", "--show-current")
-    return (f"edit_guard: {rel} on branch {branch or 'HEAD'} is behind origin/main (main changed it after "
+    return (f"edit_guard: {rel} on branch {branch or 'HEAD'} is behind {main} (main changed it after "
             f"this branch split off). Build on main's copy: start a fresh branch "
-            f"with `git switch -c <b> --no-track origin/main`, or read `git show origin/main:{rel}` first. "
-            f"origin/main is as new as your last `git fetch`.")
+            f"with `git switch -c <b> --no-track {main}`, or read `git show {main}:{rel}` first. "
+            f"{main} is as new as your last `git fetch`.")
 
 
 def check(payload):

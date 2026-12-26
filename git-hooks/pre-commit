@@ -12,6 +12,6 @@ if ! out=$(python3 scripts/private_scan.py --staged 2>&1); then
   exit 1
 fi
 if ! out=$(python3 hooks/edit_guard.py --staged 2>&1); then
-  printf 'commit blocked: a staged guard file is behind origin/main\n%s\n' "$out" >&2
+  printf 'commit blocked: a staged guard file is behind the main branch on origin\n%s\n' "$out" >&2
   exit 1
 fi

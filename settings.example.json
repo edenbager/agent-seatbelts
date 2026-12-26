@@ -9,7 +9,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*github.*__(merge_pull_request|create_or_update_file|push_files)",
+        "matcher": "mcp__.*github.*__(merge_pull_request|create_or_update_file|push_files|delete_file)",
         "hooks": [
           { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/hooks/merge_gate.py\"", "onFailure": "block" }
         ]

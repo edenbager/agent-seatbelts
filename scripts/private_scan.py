@@ -3,7 +3,8 @@
 
 gitleaks finds secrets; it can't know that a client's name or your home folder is private. This scan
 reads YOUR list, which never lives in the repo:
-- locally: .private-words at the repo root (git-ignored), one word or phrase per line, # for comments
+- locally: .private-words at the repo root (git-ignored), one word or phrase per line, # for comments;
+  a linked worktree without one uses the main checkout's
 - in CI: the PRIVATE_WORDS secret, one per line or comma separated
 
   python3 scripts/private_scan.py            scan every tracked file
@@ -13,6 +14,7 @@ Matches are case-insensitive. A hit prints file:line and the list entry's number
 so a CI log doesn't leak what it guards. In CI (CI=true) an empty list fails: a scan with nothing to look
 for would pass silently.
 """
+import codecs
 import os
 import pathlib
 import subprocess
@@ -24,8 +26,11 @@ LIST_FILE = ".private-words"
 def load_words(root):
     raw = os.environ.get("PRIVATE_WORDS", "")
     path = pathlib.Path(root) / LIST_FILE
+    if not path.is_file():  # a linked worktree doesn't get git-ignored files: use the main checkout's list
+        common = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+        path = (pathlib.Path(root) / common).parent / LIST_FILE
     if path.is_file():
-        raw += "\n" + path.read_text(encoding="utf-8")
+        raw += "\n" + path.read_text(encoding="utf-8-sig")  # -sig: skip a byte order mark
     words = []
     for line in raw.replace(",", "\n").splitlines():
         line = line.strip()
@@ -38,21 +43,38 @@ def git(root, *args):
     return subprocess.run(["git", "-C", root, *args], capture_output=True, check=True).stdout
 
 
+# A byte that isn't UTF-8 is read as Latin-1, so a Latin-1 file (or one stray byte) is scanned, not skipped.
+codecs.register_error("latin1", lambda e: (e.object[e.start:e.end].decode("latin-1"), e.end))
+
+
+def decode(raw):
+    """The text of a file, or None for a binary one: not UTF-8, and holding a zero byte (git's own test for binary)."""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None if b"\0" in raw else raw.decode("utf-8", "latin1")
+
+
 def files(root, staged):
     """(path, text) for each tracked or staged text file."""
+    # -z: without it git writes a Hebrew or accented name as "\\327\\234...", and that file would be skipped.
     if staged:
-        names = git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR").decode().splitlines()
+        names = git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR")
         read = lambda n: git(root, "show", f":{n}")
     else:
-        names = git(root, "ls-files").decode().splitlines()
+        names = git(root, "ls-files", "-z")
         read = lambda n: (pathlib.Path(root) / n).read_bytes()
-    for name in names:
-        if name == LIST_FILE:
+    for name in os.fsdecode(names).split("\0"):
+        if not name or name == LIST_FILE:
             continue
         try:
-            yield name, read(name).decode("utf-8")
-        except (UnicodeDecodeError, OSError, subprocess.CalledProcessError):
-            continue  # binary or gone: gitleaks covers binaries
+            text = decode(read(name))
+        except (OSError, subprocess.CalledProcessError):
+            continue  # gone
+        if text is not None:  # gitleaks covers binaries
+            yield name, text
 
 
 def scan(root, words, staged=False):
@@ -89,7 +111,7 @@ def main(argv):
         return 1
     hits = scan(root, words, staged=staged)
     for h in hits:
-        print(h)
+        print(h.encode(sys.stdout.encoding, "backslashreplace").decode(sys.stdout.encoding))
     print(f"private_scan: {'FAIL' if hits else 'ok'} ({len(words)} words, {len(hits)} hits)")
     return 1 if hits else 0
 

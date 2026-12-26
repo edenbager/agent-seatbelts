@@ -16,24 +16,32 @@ import sys
 # Places a new command can begin: start of text, after a separator, inside
 # $(...), or inside `bash -c` / `eval`. Requiring one of these is what stops
 # `git commit -m "remove rm -rf"` from being blocked.
-START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\s+|\beval\s+)"""
+START = r"""(?:^|[;&|\n(`{!]|\$\(|\s-(?:exec(?:dir)?|ok(?:dir)?)\s|\b(?:ba|z|da|k)?sh\s+(?:[-+]{1,2}\w[\w-]*\s+(?:[^-+\s;&|][^\s;&|]*\s+)?)*-\w*c\s+|\beval\s+)"""
 
 # Things allowed between that start and the real command: quotes, a backslash
 # (\rm), FOO=bar assignments, wrappers (sudo, xargs, ...), then a path (/bin/).
+# Keep every piece able to match in one way only, and inside one line (a new line is its own START):
+# when `a  b  c` can be split in many ways, a page of ordinary text takes minutes.
 PATH = r"""(?:[^\s;&|'"]*/)?"""
+SPACE = r"""[^\S\n]"""
+GLUE = r"""(?:[^\S\n]|['"\\])*"""
+WORD = r"""(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
 WRAPPER = (
-    r"""(?:\w+=\S*|\d*[<>]{1,2}&?[^\s;&|(]+|""" + PATH +  # FOO=bar, or a redirect like 2>/dev/null
+    r"""(?:\w+=(?:""" + WORD + r""")?['"]?|\d*[<>]{1,3}&?[^\s;&|(<>]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
     r"""(?:sudo|doas|exec|command|builtin|env|nohup|time|nice|ionice|chrt|caffeinate|unbuffer|timeout|stdbuf"""
     r"""|xargs|do|then|else)"""
-    r"""(?:\s+(?:-\S+(?:\s+[^-\s;&|]\S*)?|\d+\w*))*)"""
+    r"""(?:""" + SPACE + r"""+(?:-\S+(?:""" + SPACE + r"""+[^-\s;&|\d]\S*)?|\d[^\s;&|<>]*))*)"""  # its flags and numbers: -u bob, 60
 )
-CMD = START + r"""[\s'"\\]*(?:""" + WRAPPER + r"""\s+[\s'"\\]*)*""" + PATH
+CMD = START + GLUE + r"""(?:""" + WRAPPER + SPACE + GLUE + r""")*""" + PATH
+
+# git and its own options, such as -C "my dir", up to the subcommand.
+GIT = CMD + r"""git(?:""" + SPACE + r"""+-""" + WORD + r"""(?:""" + SPACE + r"""+(?!-)""" + WORD + r""")?)*""" + SPACE + r"""+['"]?"""
 
 # Everything up to the end of this one command. Used to find flags in any order.
 SAME_CMD = r"""[^;&|\n]*"""
 
-# .env, .envrc or .env.something, but not .env.example, which holds no real secrets.
-ENV_FILE = r"""\.env(?:rc)?(?!\.example(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
+# .env, .envrc or .env.something, but not .env.example or .env.sample, which hold no real secrets.
+ENV_FILE = r"""\.env(?:rc)?(?!\.(?:example|sample)(?![\w.*-]))(?:\.[\w.*-]+|\*)?"""
 
 # A path that is an env file or inside a secrets/ directory.
 SENSITIVE = (
@@ -45,7 +53,7 @@ SENSITIVE = (
 # is read. It must end right after the destination: `cp .env.example .env /tmp/`
 # copies the real .env out, so that form stays blocked, and so does any -t/--target-directory.
 COPY_FROM_EXAMPLE = re.compile(
-    r"""\bcp(?:\s+-(?![a-zA-Z]*t)[a-zA-Z]+)*\s+['"]?[^\s;&|'"]*\.env\.example['"]?"""
+    r"""\bcp(?:\s+-(?![a-zA-Z]*t)[a-zA-Z]+)*\s+['"]?[^\s;&|'"]*\.env\.(?:example|sample)['"]?"""
     r"""\s+['"]?[^\s;&|'"]*\.env(?:\.[\w.-]+)?['"]?(?=\s*(?:$|[;&|\n)'"]))"""
 )
 
@@ -67,7 +75,7 @@ RULES = [
     ),
     (
         # git push with -f, --force, --force-with-lease, or a +branch refspec.
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?push['"]?(?=""" + SAME_CMD +
+        GIT + r"""push['"]?(?=""" + SAME_CMD +
         r"""\s['"]?(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force|\+\S|--mirror\b))""",
         "Blocked force push. Run it yourself if you really mean it.",
     ),
@@ -88,20 +96,14 @@ RULES = [
         "Blocked redirecting a secret file into a command.",
     ),
     (
-        # Download piped into a shell or an interpreter reading stdin: curl ... | sh, | sudo -E bash, | python3 -
-        r"""\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo(?:\s+-\S+)*\s+)?(?:env(?:\s+-\S+)*\s+)?""" + PATH +
-        r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""",
-        "Blocked piping a download into a shell. Download and read it first.",
-    ),
-    (
-        # The same thing without a pipe: bash <(curl ...), sh -c "$(curl ...)", eval/source/. of a download
+        # A download run without a pipe: bash <(curl ...), sh -c "$(curl ...)", eval/source/. of a download
         r"""(?:\b""" + SHELL + r"""\b|\beval\b|\bsource\b|(?:^|(?<=[\s;&|]))\.(?=\s))""" + SAME_CMD + r"""(?:<\(|\$\()\s*(?:curl|wget)\b""",
         "Blocked running a download in a shell. Download and read it first.",
     ),
     (
         # git's own hooks run the secret scan and checks, so the agent may not skip them.
         # `-n` means the same as --no-verify only for commit; on push it's a dry run.
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:(?:commit|push|merge)['"]?(?=""" + SAME_CMD +
+        GIT + r"""(?:(?:commit|push|merge)['"]?(?=""" + SAME_CMD +
         r"""\s['"]?--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?\b))""",
         "Blocked skipping git hooks. Run it yourself if you really mean it.",
     ),
@@ -120,7 +122,7 @@ RULES = [
     ),
     (
         # Settings deny `git reset --hard` and `git clean -f`; this catches the wrapped forms (bash -c, sudo).
-        CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
+        GIT + r"""(?:reset['"]?(?=""" + SAME_CMD + r"""\s--hard\b)"""
         r"""|clean['"]?(?=""" + SAME_CMD + r"""\s(?:-[a-zA-Z]*f|--force\b)))""",
         "Blocked a git command that throws away work (reset --hard, clean -f). Run it yourself if you mean it.",
     ),
@@ -129,7 +131,36 @@ COMPILED = [(re.compile(pattern), reason) for pattern, reason in RULES]
 
 # `git commit -n` skips hooks too, but -n is also a letter in ordinary message text (`-m "add -n flag"`), so
 # this rule runs on a copy where the -m/--message text is blanked. Only this rule: a message can hold $(...).
-COMMIT_N = re.compile(CMD + r"""git(?:\s+-\S+(?:\s+\S+)?)*\s+['"]?commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+COMMIT_N = re.compile(GIT + r"""commit['"]?(?=""" + SAME_CMD + r"""\s-[a-zA-Z]*n)""")
+
+# A pipe into a shell, or into an interpreter reading stdin: | sh, | sudo -E bash, | FOO=1 sh, | python3 -
+PIPE_TO_SHELL = re.compile(
+    r"""(?<!\|)\|(?!\|)\s*(?:(?:(?:sudo|env|nohup)(?:\s+-\S+(?:\s+[^-\s;&|]\S*)?)*|\w+=(?:""" + WORD + r""")?)\s+)*""" + PATH +
+    r"""(?:""" + SHELL + r"""\b|""" + INTERPRETERS + r"""(?=(?:\s+-\S+)*\s*(?:-(?:\s|$)|$|[;&|\n])))""")
+DOWNLOAD = re.compile(r"""\b(?:curl|wget)\b""")
+# Ends the command before it. An & inside a web address or in 2>&1 doesn't.
+SEPARATOR = re.compile(r""";|\|\||&(?![\w>%])""")
+GROUPED = re.compile(r"""\([^(){}]*\)|\{[^(){}]*\}|"[^"]*"|'[^']*'""")  # (...), {...}, "..." or '...'
+
+
+def pipes_download(command):
+    """True when a download is piped into a shell: `curl x | sh`, or in brackets, `(curl x || exit 1) | sh`."""
+    for pipe in PIPE_TO_SHELL.finditer(command):
+        before = command[command.rfind("\n", 0, pipe.start()) + 1:pipe.start()]
+        if before.count('"') % 2:  # a quote opened on an earlier line: look further back
+            before = command[min(pipe.start() - len(before), max(0, pipe.start() - 2000)):pipe.start()]
+        parts = [before]
+        if before.count('"') % 2 and "$(" in before:  # "$(bash -c "curl x" | sh)": the pipe can be inside the last $(
+            parts.append(before[before.rindex("$(") + 2:])
+        for part in parts:
+            found = True
+            while found:  # shrink brackets and quotes to one word, innermost first, so a separator inside doesn't count
+                part, found = GROUPED.subn(lambda m: " curl " if DOWNLOAD.search(m.group(0)) else " q ", part)
+            if DOWNLOAD.search(SEPARATOR.split(part)[-1]):
+                return True
+    return False
+
+
 # Bash joins quoted or escaped pieces of one word: r\\m, 'r'm and g"i"t run as rm and git. Unquote those pieces.
 GLUED_QUOTES = re.compile(r"""(['"])([^\s'"]*)\1(?=[\w./-])|(?<=[\w./-])(['"])([^\s'"]*)\3""")
 INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
@@ -137,8 +168,65 @@ INNER_BACKSLASH = re.compile(r"""\\(?=[\w./-])""")
 GREP_PATTERN = re.compile(r"""\b((?:e|f)?grep|rg|ag)((?:\s+-\S+)*)\s+(['"])[^'"\n]*\3""")
 MESSAGE = re.compile(r"""(-[a-zA-Z]*m|--message)(=|\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
 
+# Quoted text with a space, newline or separator in it: blanked in a second copy, so that in
+# `git commit -m "a; b" --no-verify` the ; doesn't look like the end of the command. A "$(cat <<EOF ... EOF)" message
+# is taken as one piece, because it can hold quotes. A comment is kept, so its apostrophe doesn't open a quote.
+QUOTED = re.compile(
+    r"""(?P<keep>\\.|(?<!\S)\#[^\n]*)|"\$\(cat\s+<<-?\s*(?P<q>['"]?)(?P<end>\w+)(?P=q)\n.*?\n\s*(?P=end)\s*\)["]"""
+    r"""|"(?:[^"\\]|\\.)*"|'[^']*'""", re.DOTALL)
+
+EXCLUDE = re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w.*-]+(/?)\2(?=$|[\s;&|)])""")
+# tar counts an --exclude only before the first path, so only this part of it is read: its flags, `-f name` and excludes.
+TAR_START = re.compile(r"""\btar(?:\s+[cvzjJpa]+f\s+[\w./][\w./-]*(?=\s))?(?:\s+(?:-[a-zA-Z]*f\s+[\w./][\w./-]*|-[a-zA-Z]+"""
+                       r"""|--exclude(?:=|\s+)['"]?[\w.*-]+['"]?)(?=\s))+""")
+# Harmless forms that name a secret file without reading it. Each is taken out, and the rest is still checked.
+HARMLESS = [
+    # `ls | grep .env`: with a pipe in front, the name is the search pattern. Only when nothing after it can take
+    # the names it prints and read those files: no other pipe, and no closing bracket or backtick.
+    (re.compile(r"""(\|\s*[ef]?grep(?:\s+-[civnowxEFq]+)*)\s+(?:\.env[\w.-]*|secrets)(?=\s*(?:$|(?:;|&&|\n)[^|)}`]*\Z))"""), r"\1 q"),
+    # tar --exclude=.env, rsync --exclude .env: left out, not read.
+    (TAR_START, lambda m: EXCLUDE.sub(r"\1=q", m.group(0) + " ")[:-1]),
+    (re.compile(r"""\brsync\b[^;&|\n]*"""), lambda m: EXCLUDE.sub(r"\1=q", m.group(0))),
+    # pytest runs a folder of tests called tests/secrets.
+    (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]{0,300}\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
+]
+# python3 -c "import secrets; print(secrets.token_hex())": Python's own module for random keys, not the folder.
+# But -c looks in the current folder first, so a project's own secrets.py would win. So it counts as harmless only
+# when every word of the code is on this list: nothing here can open a file or name a project's own variable.
+KEY_CODE = re.compile(r"""\b(python[\d.]*\s+-c\s+)(["'])([^"'\\$`]*)\2""")
+KEY_WORDS = {"import", "from", "as", "print", "secrets", "string", "os", "sys", "for", "in", "range", "join", "str", "len", "hex",
+             "token_bytes", "token_hex", "token_urlsafe", "choice", "randbelow", "randbits", "compare_digest", "SystemRandom", "random",
+             "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "punctuation", "hexdigits", "t", "i", "_"}
+
+
+def key_code(match):
+    words = re.findall(r"[^\W\d]\w*", match.group(3))
+    return match.group(1) + "q" if KEY_WORDS.issuperset(words) else match.group(0)
+
+
+# `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
+READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
+
+
+def blank(match):
+    text = match.group(0)
+    return text if match.group("keep") or not re.search(r"[\s;&|]", text) else "q"
+
+
 def find_reason(command, cwd=""):
-    """Return why this command should be denied, or None if it looks fine."""
+    """Return why this command should be denied, or None if it looks fine. Bash joins a line that ends with a
+    backslash to the next one, but not in a comment, so the text is checked as written and joined.
+    Each is checked again with quoted text blanked."""
+    for text in dict.fromkeys((command, command.replace("\\\n", ""))):  # once when they are the same
+        reason = find_in(text) or find_in(QUOTED.sub(blank, text))
+        if reason:
+            return reason
+    return None
+
+
+def find_in(command):
+    # Before empty quotes go: `git config core.hooksPath ''` writes a value.
+    command = READ_HOOKS_PATH.sub(r"\1q", command)
     # r''m and r""m run as rm, so remove empty quotes before matching.
     normalized = re.sub(r"""''|\"\"""", "", command)
     for _ in range(3):  # 'r''m' -> rm takes more than one pass
@@ -147,9 +235,14 @@ def find_reason(command, cwd=""):
     normalized = GREP_PATTERN.sub(r"\1\2 q", normalized)
     # Remove only the safe copy, so anything chained after it is still checked.
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
+    for pattern, replacement in HARMLESS:
+        normalized = pattern.sub(replacement, normalized)
+    normalized = KEY_CODE.sub(key_code, normalized)
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason
+    if pipes_download(normalized):
+        return "Blocked piping a download into a shell. Download and read it first."
     if COMMIT_N.search(MESSAGE.sub(r"\1\2q", normalized)):
         return "Blocked skipping git hooks. Run it yourself if you really mean it."
     return None
