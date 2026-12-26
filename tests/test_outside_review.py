@@ -21,7 +21,8 @@ for cmd in ('python3 -c "from secrets import API_KEY; print(API_KEY)"', 'python3
             # Second round: the secret stands on the next line, where the import is no longer in sight.
             'python3 -c "import secrets, os\nprint(open(\'secrets/key.txt\').read())"', 'python3 -c "import secrets\nprint(vars(secrets))"',
             'python3 -c "import secrets\nprint(getattr(secrets, \'API_KEY\'))"', 'python3 -c "import secrets\ns = secrets\nprint(s.API_KEY)"',
-            'python3 -c "from secrets import token_hex\nprint(open(\'secrets/key.txt\').read())"'):
+            'python3 -c "from secrets import token_hex\nprint(open(\'secrets/key.txt\').read())"',
+            'python3 -c "import secrets\nprint(open(\'.env\').read())"'):
     check(f"blocks {cmd!r}", find_reason(cmd) is not None)
 for cmd in ('python3 -c "import secrets; print(secrets.token_urlsafe(16))"', 'python3 -c "from secrets import choice, token_hex; print(token_hex(8))"',
             'python3 -c "from secrets import token_hex as t; print(t())"', 'python3 -c "import secrets,string; print(secrets.SystemRandom().random())"',
