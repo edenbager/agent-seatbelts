@@ -27,7 +27,7 @@ SPACE = r"""[^\S\n]"""
 GLUE = r"""(?:[^\S\n]|['"\\])*"""
 WORD = r"""(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\\.|[^\s"'\\])+"""
 WRAPPER = (
-    r"""(?:\w+=(?:""" + WORD + r""")?['"]?|\d*[<>]{1,2}&?[^\s;&|(<>]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
+    r"""(?:\w+=(?:""" + WORD + r""")?['"]?|\d*[<>]{1,3}&?[^\s;&|(<>]+|""" + PATH +  # FOO="a b", or a redirect like 2>/dev/null
     r"""(?:sudo|doas|exec|command|builtin|env|nohup|time|nice|ionice|chrt|caffeinate|unbuffer|timeout|stdbuf"""
     r"""|xargs|do|then|else)"""
     r"""(?:""" + SPACE + r"""+(?:-\S+(?:""" + SPACE + r"""+[^-\s;&|\d]\S*)?|\d[^\s;&|<>]*))*)"""  # its flags and numbers: -u bob, 60
@@ -147,6 +147,8 @@ def pipes_download(command):
     """True when a download is piped into a shell: `curl x | sh`, or in brackets, `(curl x || exit 1) | sh`."""
     for pipe in PIPE_TO_SHELL.finditer(command):
         before, found = command[command.rfind("\n", 0, pipe.start()) + 1:pipe.start()], True
+        if before.count('"') % 2:  # a quote opened on an earlier line: look further back
+            before = command[max(0, pipe.start() - 2000):pipe.start()]
         while found:  # shrink brackets and quotes to one word, innermost first, so a separator inside doesn't count
             before, found = GROUPED.subn(lambda m: "curl" if DOWNLOAD.search(m.group(0)) else "q", before)
         if DOWNLOAD.search(SEPARATOR.split(before)[-1]):
@@ -168,25 +170,31 @@ QUOTED = re.compile(
     r"""(?P<keep>\\.|(?<!\S)\#[^\n]*)|"\$\(cat\s+<<-?\s*(?P<q>['"]?)(?P<end>\w+)(?P=q)\n.*?\n\s*(?P=end)\s*\)["]"""
     r"""|"(?:[^"\\]|\\.)*"|'[^']*'""", re.DOTALL)
 
+EXCLUDE = re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])""")
 # Harmless forms that name a secret file without reading it. Each is taken out, and the rest is still checked.
 HARMLESS = [
-    # `ls | grep .env`: with a pipe in front and nothing after it, the name is the search pattern.
-    (re.compile(r"""(\|\s*[ef]?grep(?:\s+-[civnowxEFq]+)*)\s+(?:\.env[\w.-]*|secrets)(?=\s*(?:$|[;&|\n)]))"""), r"\1 q"),
+    # `ls | grep .env`: with a pipe in front, the name is the search pattern. Only when nothing after it can take
+    # the names it prints and read those files: no other pipe, and no closing bracket or backtick.
+    (re.compile(r"""(\|\s*[ef]?grep(?:\s+-[civnowxEFq]+)*)\s+(?:\.env[\w.-]*|secrets)(?=\s*(?:$|(?:;|&&|\n)[^|)}`]*\Z))"""), r"\1 q"),
     # tar --exclude=.env, rsync --exclude .env: left out, not read.
-    (re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])"""), r"\1=q"),
+    (re.compile(r"""\b(?:tar|rsync)\b[^;&|\n]*"""), lambda m: EXCLUDE.sub(r"\1=q", m.group(0))),
     # pytest runs a folder of tests called tests/secrets.
     (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
 ]
-# python3 -c "import secrets": Python's own module for random keys, not the folder. But -c looks in the current folder
-# first, so a project's own secrets.py would win: the exception holds only while every name used is the module's own.
-SECRETS_MODULE = (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=[ \t]*\n|\s*(?:[;,'"]|import\b))"""), r"\1q")
-OWN_NAME = r"""(?:token_(?:bytes|hex|urlsafe)|choice|randbelow|randbits|compare_digest|SystemRandom)\b"""
-OTHER_NAME = re.compile(
-    r"""\bsecrets\s*\.\s*(?!""" + OWN_NAME + r""")"""  # secrets.API_KEY, secrets.py
-    r"""|\bsecrets\s+as\b"""
-    r"""|\bfrom\s+secrets\s+import\s+(?!""" + OWN_NAME + r"""(?:\s+as\s+\w+)?(?:\s*,\s*""" + OWN_NAME + r"""(?:\s+as\s+\w+)?)*\s*(?:[;'"\n]|$))""")
-# What is left after the import must be the module's own calls: not open("secrets/key.txt"), vars(secrets) or s = secrets.
-OTHER_SECRETS = re.compile(r"""\bsecrets\b(?!\s*\.\s*""" + OWN_NAME + r""")""")
+# python3 -c "import secrets; print(secrets.token_hex())": Python's own module for random keys, not the folder.
+# But -c looks in the current folder first, so a project's own secrets.py would win. So it counts as harmless only
+# when every word of the code is on this list: nothing here can open a file or name a project's own variable.
+KEY_CODE = re.compile(r"""\b(python[\d.]*\s+-c\s+)(["'])([^"'\\$`]*)\2""")
+KEY_WORDS = {"import", "from", "as", "print", "secrets", "string", "os", "sys", "for", "in", "range", "join", "str", "len", "hex",
+             "token_bytes", "token_hex", "token_urlsafe", "choice", "randbelow", "randbits", "compare_digest", "SystemRandom", "random",
+             "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "punctuation", "hexdigits", "t", "i", "_"}
+
+
+def key_code(match):
+    words = re.findall(r"[^\W\d]\w*", match.group(3))
+    return match.group(1) + "q" if KEY_WORDS.issuperset(words) else match.group(0)
+
+
 # `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
 READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
 
@@ -220,10 +228,7 @@ def find_in(command):
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
     for pattern, replacement in HARMLESS:
         normalized = pattern.sub(replacement, normalized)
-    if not OTHER_NAME.search(normalized):
-        module_out = SECRETS_MODULE[0].sub(SECRETS_MODULE[1], normalized)
-        if not OTHER_SECRETS.search(module_out) and not re.search(SENSITIVE, module_out):  # nor an .env anywhere
-            normalized = module_out
+    normalized = KEY_CODE.sub(key_code, normalized)
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason

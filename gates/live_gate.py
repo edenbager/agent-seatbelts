@@ -32,10 +32,10 @@ NONE_FAILED = re.compile("|".join((
     r"(?<![\d.,-])0 (?:errors|failures)\b(?!\s*[:=])",  # 0 errors
     rf"(?:{CLAUSE}|\b(?:found|with|and) )0 \w+ (?:errors|failures)\b(?!\s*[:=])",  # 0 lint errors, but not "exit 0 but errors"
     rf"{CLAUSE}0 (?:tests? )?(?:fail|failed|failing)\b{END}",  # 0 failed
-    rf"{CLAUSE}(?:tests? )?(?:fail|failed|failing|{NOUN})\s*[:=]?\s*0{END}",  # fail 0, failed: 0
-    rf"\b{NOUN}\s*[:=]\s*(?:0|none){END}",  # HTTP 500 errors: 0
-    rf"\"(?:failed|{NOUN})\"\s*:\s*(?:0|\[\]){END}",  # {"errors": 0}
-    rf"\bfailed=0{END}",  # ok=3 failed=0
+    rf"{CLAUSE}(?:tests? )?(?:fail|failed|failing|{NOUN})\s*[:=]?\s*0\b{END}",  # fail 0, failed: 0
+    rf"\b{NOUN}\s*[:=]\s*(?:0|none)\b{END}",  # HTTP 500 errors: 0
+    rf"\"(?:failed|{NOUN})\"\s*:\s*(?:0\b|\[\]){END}",  # {"errors": 0}
+    rf"\bfailed=0\b{END}",  # ok=3 failed=0
     r"\bno (?:new )?(?:\w+ )?(?:\w+ (?:or|and) )?(?:errors|failures)\b(?!\s*[:=])",  # no 500 errors, no warnings or errors
     r"\bfixed \d+ (?:errors|failures)\b",  # what was fixed; what is left must still say none
     r"\bexpected failures=\d+",  # unittest's own success line
@@ -48,6 +48,12 @@ FAILED = re.compile(r"\b(?:fail|fails|failed|failing|failure|(?!noerror)\w*error
 SECOND_COUNT = re.compile(r"\b(?:errors?|failures?|fail|failed|failing)\b(?:\s*[:=])?(?:\s*0)?\s*(?:in\s+|\()[a-z][^,;\n]{0,80}?(?:[,;]|\band\b|\bbut\b)"
                           r"\s*[1-9]\d*\s*(?:in\b|\()", re.I)
 
+# "0 failed, 3 timed out": a line that counts zero failures can still say that something went wrong in other words.
+TROUBLE_WORD = (r"(?:timed out|time ?out|abort(?:ed)?|cancell?ed|killed|crashed|interrupted|flaky|refused|denied|unhealthy|unreachable|segmentation fault"
+                r"|core dumped|reset by peer|did not|didn't|not met)")
+NO_TROUBLE = re.compile(rf"(?<![\d.,-])0 (?:tests? )?{TROUBLE_WORD}\b|\b{TROUBLE_WORD}\"?\s*[:=]?\s*(?:0\b(?!\.)|false\b)", re.I)
+TROUBLE = re.compile(rf"\b{TROUBLE_WORD}\b|\bexited \([1-9]", re.I)
+
 
 def rule_ids(rules_path):
     """Ids in rule order, from bullets that start with one: '- BL1 ', '- BL1: ', '* **BL1** '."""
@@ -58,7 +64,8 @@ def rule_ids(rules_path):
 def failure_word(ans):
     """The word in an answer's result that names a failure, or "" when nothing does."""
     result = ans.partition("->")[2]
-    m = SECOND_COUNT.search(result) or FAILED.search(NONE_FAILED.sub(" ", result))
+    rest, zero_counts = NONE_FAILED.subn(" ", result)
+    m = SECOND_COUNT.search(result) or FAILED.search(rest) or (zero_counts and TROUBLE.search(NO_TROUBLE.sub(" ", rest)))
     return m.group(0) if m else ""
 
 

@@ -29,13 +29,28 @@ for cmd in ('python3 -c "import secrets; print(secrets.token_urlsafe(16))"', 'py
             'python3 -c "import secrets\nprint(secrets.token_hex(8))"'):
     check(f"allows {cmd!r}", find_reason(cmd) is None)
 
+# Third round: `ls | grep .env` only shows a name, but the names can go on to a command that reads the files.
+for cmd in ("ls -a | grep .env | xargs cat", "cat $(ls -a | grep .env)", "find . -type f | grep secrets | xargs cat",
+            "{ ls -a | grep .env; } | xargs cat", "(ls -a | grep .env\n) | xargs cat", "for f in $(ls -a | grep .env\n); do cat $f; done",
+            "while read f; do cat $f; done < <(ls -a | grep -F .env)", "ls -a | grep .env || true | xargs cat", "awk 1 --exclude .env", "<<<x cat .env", 'FOO="a\nb" bash -c "curl x || exit 1" | sh',
+            'python3 -c "import secrets\nprint([open(f).read() for f in os.listdir()])"', "bash -c 'python3 -c \"import secrets; print(open(\\\".env\\\").read())\"'",
+            'python3 -c "import secrets; print(secrets.token_hex(4))"; cat .env'):
+    check(f"blocks {cmd!r}", find_reason(cmd) is not None)
+for cmd in ("ls -a | grep .env", "ls -a | grep .env; echo done", "git status --short | grep secrets && echo found", "tar czf a.tgz --exclude=.env --exclude secrets .",
+            "rsync -a --exclude .env src/ dst/"):
+    check(f"allows {cmd!r}", find_reason(cmd) is None)
+
 for bad in ("web1 : ok=3 changed=0 unreachable=1 failed=0", "ok=3 unreachable: 2 failed=0", "2 unreachable, 0 failed", "0 failed in unit, 5 in e2e",
             "0 errors in unit, 5 in e2e", "0 failed in unit and 5 in e2e", "0 failed (unit), 5 (e2e)", "errors: 0 in api, 3 in web", "0 failed in unit; 12 in e2e",
+            "0 failed, 3 timed out", "0 failed, 2 aborted", "12 passed, 0 failed, Segmentation fault (core dumped)", "0 failed, Killed", "0 failed, 1 cancelled",
+            '{"failed":0,"unreachable":true}', "Exited (1) 3 seconds ago, 0 failed", "container web is unhealthy; error: 0",
+            "curl: (35) error:0A00010B:SSL routines::wrong version number", "npm ERR! error:0308010C:digital envelope routines::unsupported", "failed=0x5",
             '{"failed":0,"unreachable":2}', "2 hosts unreachable, 0 failed", "1 host unreachable, 0 failed"):
     check(f"open: {bad!r}", not answer_ok(f"x -> {bad}"))
 for good in ("web1 : ok=3 changed=0 unreachable=0 failed=0", "12 passed, 0 failed in 0.3s", "0 failed in 2m 3s", "404 errors: 0 in the last hour", "0 failed out of 12",
              "12 passed, 0 failed (3.2s)", "0 errors in 24h", "0 failed in 1.2 seconds, 12 passed",
-             "ok=5 changed=2 unreachable=0 failed=0", '{"failed":0,"unreachable":0}'):
+             "ok=5 changed=2 unreachable=0 failed=0", "# fail 0 # cancelled 0 # skipped 0", "0 failed, 0 timed out", "12 passed, 0 failed, 0 flaky", '{"failed":0,"unreachable":false}',
+              '{"failed":0,"unreachable":0}'):
     check(f"answered: {good!r}", answer_ok(f"x -> {good}"))
 
 start = time.time()
