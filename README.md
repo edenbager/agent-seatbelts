@@ -24,7 +24,7 @@ human who merges.
 
 1. Copy `hooks/`, `gates/`, `git-hooks/`, `scripts/` and `.github/workflows/guard-files.yml` into your repo, then copy `seatbelts.example.json` to `seatbelts.json` and set your repo and safe paths.
 2. Merge `settings.example.json` into `.claude/settings.json` (hooks plus deny rules).
-3. Run `git config core.hooksPath git-hooks` once per clone, install [gitleaks](https://github.com/gitleaks/gitleaks), put your private words in `.private-words`, and add `.private-words` to `.gitignore` (the pre-commit hook refuses to commit it either way; a linked git worktree uses the main checkout's list). For CI, put the same list in a `PRIVATE_WORDS` repo secret.
+3. Run `git config core.hooksPath git-hooks` once per clone (git then ignores any hooks you already have in `.git/hooks`, so move those over first), install [gitleaks](https://github.com/gitleaks/gitleaks), put your private words in `.private-words`, and add `.private-words` to `.gitignore` (the pre-commit hook refuses to commit it either way; a linked git worktree uses the main checkout's list). For CI, put the same list in a `PRIVATE_WORDS` repo secret.
 
 In an empty new repo, push main once before step 3: after it, `pre-push` blocks every direct push to main, the first one too. (Already did step 3? Run `git push --no-verify -u origin main` yourself, once.)
 

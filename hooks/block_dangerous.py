@@ -176,9 +176,15 @@ HARMLESS = [
     (re.compile(r"""(\s--exclude)(?:=|\s+)(['"]?)[\w./*-]+\2(?=$|[\s;&|)])"""), r"\1=q"),
     # pytest runs a folder of tests called tests/secrets.
     (re.compile(r"""(\bpython\d*\s+-m\s+pytest\s(?:[^;&|\n$`<>()'"]*\s)?)tests/secrets(?:/\w+\.py|/)?(?=\s*(?:$|[\s;&|)]))"""), r"\1q"),
-    # python3 -c "import secrets": Python's own module for random keys, not the folder.
-    (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=\s*(?:[;,'"]|import\b|as\b))"""), r"\1q"),
 ]
+# python3 -c "import secrets": Python's own module for random keys, not the folder. But -c looks in the current folder
+# first, so a project's own secrets.py would win: the exception holds only while every name used is the module's own.
+SECRETS_MODULE = (re.compile(r"""(['";\n]""" + SPACE + r"""*(?:import|from)""" + SPACE + r"""+(?:\w+,""" + SPACE + r"""*)*)secrets(?=\s*(?:[;,'"]|import\b|as\b))"""), r"\1q")
+OWN_NAME = r"""(?:token_(?:bytes|hex|urlsafe)|choice|randbelow|randbits|compare_digest|SystemRandom)\b"""
+OTHER_NAME = re.compile(
+    r"""\bsecrets\s*\.\s*(?!""" + OWN_NAME + r""")"""  # secrets.API_KEY, secrets.py
+    r"""|\bsecrets\s+as\b"""
+    r"""|\bfrom\s+secrets\s+import\s+(?!""" + OWN_NAME + r"""(?:\s+as\s+\w+)?(?:\s*,\s*""" + OWN_NAME + r"""(?:\s+as\s+\w+)?)*\s*(?:[;'"\n]|$))""")
 # `git config core.hooksPath` with no value only prints it. Not after xargs, which adds a value.
 READ_HOOKS_PATH = re.compile(r"""((?:^|[;&|\n(])""" + SPACE + r"""*)git\s+config\s+core\.hookspath(?=\s*(?:$|[;&|\n)]))""", re.IGNORECASE)
 
@@ -212,6 +218,8 @@ def find_in(command):
     normalized = COPY_FROM_EXAMPLE.sub("", normalized)
     for pattern, replacement in HARMLESS:
         normalized = pattern.sub(replacement, normalized)
+    if not OTHER_NAME.search(normalized):
+        normalized = SECRETS_MODULE[0].sub(SECRETS_MODULE[1], normalized)
     for pattern, reason in COMPILED:
         if pattern.search(normalized):
             return reason
